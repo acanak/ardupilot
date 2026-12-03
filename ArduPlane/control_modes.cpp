@@ -124,6 +124,10 @@ void RC_Channel_Plane::mode_switch_changed(modeswitch_pos_t new_pos)
         return;
     }
 
+#if AP_PLANE_PROFILES_ENABLED
+    plane.profiles.mode_switch_changed(new_pos);
+#endif
+
     plane.set_mode_by_number((Mode::Number)plane.flight_modes[new_pos].get(), ModeReason::RC_COMMAND);
 }
 

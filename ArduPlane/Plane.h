@@ -123,6 +123,7 @@
 #endif  // AP_ADSB_AVOIDANCE_ENABLED
 #include "AP_Arming_Plane.h"
 #include "pullup.h"
+#include "profiles.h"
 #include "systemid.h"
 
 /*
@@ -179,6 +180,9 @@ public:
 #endif
 #if MODE_FBWX_ENABLED
     friend class ModeFBWX;
+#endif
+#if AP_PLANE_PROFILES_ENABLED
+    friend class PlaneProfiles;
 #endif
 #if AP_EXTERNAL_CONTROL_ENABLED
     friend class AP_ExternalControl_Plane;
@@ -337,6 +341,10 @@ private:
 #endif
 #if MODE_FBWX_ENABLED
     ModeFBWX mode_fbwx;
+#endif
+
+#if AP_PLANE_PROFILES_ENABLED
+    PlaneProfiles profiles;
 #endif
 #if HAL_SOARING_ENABLED
     ModeThermal mode_thermal;

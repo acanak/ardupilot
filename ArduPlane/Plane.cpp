@@ -510,6 +510,9 @@ void Plane::update_GPS_10Hz(void)
  */
 void Plane::update_control_mode(void)
 {
+#if AP_PLANE_PROFILES_ENABLED
+    profiles.update();
+#endif
     if ((control_mode != &mode_auto) && (control_mode != &mode_takeoff)) {
         // hold_course is only used in takeoff and landing
         steer_state.hold_course_cd = -1;

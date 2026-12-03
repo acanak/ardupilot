@@ -971,6 +971,12 @@ const AP_Param::Info Plane::var_info[] = {
     GOBJECT(mode_fbwx, "FBWX_", ModeFBWX),
 #endif
 
+#if AP_PLANE_PROFILES_ENABLED
+    // @Group: PRF
+    // @Path: profiles.cpp
+    GOBJECT(profiles, "PRF", PlaneProfiles),
+#endif
+
 #if AP_PLANE_GLIDER_PULLUP_ENABLED
     // @Group: PUP_
     // @Path: pullup.cpp

@@ -15,6 +15,10 @@ void Plane::init_ardupilot()
     rollController.convert_pid();
     pitchController.convert_pid();
 
+#if AP_PLANE_PROFILES_ENABLED
+    profiles.init();
+#endif
+
     // initialise rc channels including setting mode
     // CONVERSION: Added for upgrade to ArduPlane 4.2, Sep 2021
 #if HAL_QUADPLANE_ENABLED

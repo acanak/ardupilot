@@ -371,6 +371,7 @@ public:
         k_param_mode_autoland,
         k_param__gcs,
         k_param_mode_fbwx,
+        k_param_profiles,
 
     };
 

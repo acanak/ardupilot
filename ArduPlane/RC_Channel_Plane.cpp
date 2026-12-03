@@ -199,6 +199,9 @@ void RC_Channel_Plane::init_aux_function(const RC_Channel::AUX_FUNC ch_option,
 #if AP_ICENGINE_ENABLED
     case AUX_FUNC::ICE_START_STOP:
 #endif
+#if AP_PLANE_PROFILES_ENABLED
+    case AUX_FUNC::PLANE_PROFILE:
+#endif
         run_aux_function(ch_option, ch_flag, AuxFuncTrigger::Source::INIT, ch_in);
         break;
 
@@ -470,6 +473,12 @@ bool RC_Channel_Plane::do_aux_function(const AuxFuncTrigger &trigger)
 #if AP_QUICKTUNE_ENABLED
     case AUX_FUNC::QUICKTUNE:
         plane.quicktune.update_switch_pos(ch_flag);
+        break;
+#endif
+
+#if AP_PLANE_PROFILES_ENABLED
+    case AUX_FUNC::PLANE_PROFILE:
+        plane.profiles.switch_changed(ch_flag);
         break;
 #endif
 
