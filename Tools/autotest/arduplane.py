@@ -5784,6 +5784,108 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.wait_level_flight()
         self.fly_home_land_and_disarm()
 
+    def FBWXLoadFactor(self):
+        '''Test FBWX load factor demand, flight path hold and air data vanes'''
+        FBWX = 27
+        g_max = 4
+        self.set_parameters({
+            "FBWX_G_MAX": g_max,
+            # simulated angle of attack and sideslip vanes
+            "FBWX_AOA_PIN": 3,
+            "FBWX_SSA_PIN": 4,
+            # log FBWX at its full rate for the checks on the log
+            "LOG_FILE_RATEMAX": 0,
+        })
+
+        self.takeoff(alt=200, mode='FBWA')
+        self.set_rc(3, 2000)
+        self.wait_level_flight()
+        self.change_mode(FBWX)
+
+        def climb_rate():
+            return self.assert_receive_message('VFR_HUD').climb
+
+        def assert_climb_rate_held(want, accuracy, duration):
+            tstart = self.get_sim_time()
+            while self.get_sim_time_cached() - tstart < duration:
+                got = climb_rate()
+                if abs(got - want) > accuracy:
+                    raise NotAchievedException("Climb rate %.1fm/s, want %.1fm/s" % (got, want))
+
+        # the flight path at the time the stick is released is held,
+        # it is not necessarily level
+        self.start_subtest("Flight path hold with neutral sticks")
+        self.delay_sim_time(3)
+        want_climb = climb_rate()
+        self.progress("Holding climb rate %.1fm/s" % want_climb)
+        assert_climb_rate_held(want_climb, 1.5, 8)
+
+        self.start_subtest("Flight path hold in a banked turn with neutral pitch stick")
+        self.set_rc(1, 1700)
+        self.wait_roll(45, accuracy=10)
+        self.set_rc(1, 1500)
+        self.delay_sim_time(2)
+        assert_climb_rate_held(want_climb, 3, 10)
+        self.set_rc(1, 1300)
+        self.wait_roll(0, accuracy=10)
+        self.set_rc(1, 1500)
+
+        self.start_subtest("Load factor demand")
+        self.delay_sim_time(3)
+        # half aft stick demands half way from 1g to FBWX_G_MAX
+        want_g = 1 + 0.5 * (g_max - 1)
+        self.set_rc(2, 1250)
+        self.delay_sim_time(1.5)
+        self.set_rc(2, 1500)
+        self.wait_pitch(0, accuracy=30)
+
+        # the test ends high and a long way from home, don't fly back
+        self.disarm_vehicle(force=True)
+
+        G_COMMAND = 1 << 4
+        AOA_SENSOR = 1 << 6
+        SSA_SENSOR = 1 << 7
+        AIR_DATA_FAULT = 1 << 8
+        dfreader = self.dfreader_for_current_onboard_log()
+        errors = []
+        peak_g = 0
+        pull_start = None
+        count = 0
+        while True:
+            m = dfreader.recv_match(type='FBWX')
+            if m is None:
+                break
+            count += 1
+            for (bit, name) in (G_COMMAND, "G_COMMAND"), (AOA_SENSOR, "AOA_SENSOR"), (SSA_SENSOR, "SSA_SENSOR"):
+                if not m.Flg & bit:
+                    raise NotAchievedException("%s not set in FBWX.Flg" % name)
+            if m.Flg & AIR_DATA_FAULT:
+                raise NotAchievedException("Air data fault flagged")
+            if m.NzD < 2:
+                continue
+            if pull_start is None:
+                pull_start = m.TimeUS
+                if abs(m.NzD - want_g) > 0.3:
+                    raise NotAchievedException("Demand %.2fg, want %.2fg" % (m.NzD, want_g))
+            peak_g = max(peak_g, m.Nz)
+            if m.TimeUS - pull_start > 0.4e6:
+                # allow for the initial response
+                errors.append(abs(m.NzD - m.Nz))
+        if count == 0:
+            raise NotAchievedException("No FBWX messages logged")
+        if len(errors) < 15:
+            raise NotAchievedException("Load factor demand not found in log (%u samples)" % len(errors))
+        errors.sort()
+        median_error = errors[len(errors)//2]
+        self.progress("Load factor: demand %.2fg peak %.2fg median error %.2fg worst %.2fg" %
+                      (want_g, peak_g, median_error, errors[-1]))
+        if median_error > 0.25:
+            raise NotAchievedException("Load factor error %.2fg" % median_error)
+        if peak_g > want_g + 0.75:
+            raise NotAchievedException("Load factor overshoot to %.2fg" % peak_g)
+
+        self.reboot_sitl()
+
     def AerobaticsScripting(self):
         '''Fixed Wing Aerobatics'''
         applet_script = "Aerobatics/FixedWing/plane_aerobatics.lua"
@@ -8231,6 +8333,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.PlaneFollowAppletSanity,
             self.PreflightRebootComponent,
             self.FBWX,
+            self.FBWXLoadFactor,
         ]
 
     def tests1c(self):
