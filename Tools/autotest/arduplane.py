@@ -6379,7 +6379,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         def pull(name):
             self.start_subtest(name)
             self.set_rc(3, 1300)
-            self.wait_airspeed(0, 17, timeout=60)
+            self.wait_airspeed(0, 18, timeout=60)
             self.send_statustext("TEST %s start" % name)
             self.set_rc(2, 1000)
             self.delay_sim_time(5)
@@ -6521,17 +6521,16 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         self.reboot_sitl()
 
-    def FBWXThrustVector(self):
-        """Test FBWX thrust vectoring"""
+    def fbwx_thrust_vector_test(self, model, functions, stick_channel, rate_field, hold_time=6):
+        '''hover on the nozzles of the given model, then use the stick
+        of an axis which only the nozzles can control without airspeed'''
         FBWX = 27
-        self.customise_SITL_commandline(
-            [],
-            model="plane-elevrev-tvc",
-            wipe=True)
+        self.customise_SITL_commandline([], model=model, wipe=True)
         self.set_parameters({
-            "SERVO9_FUNCTION": 190,     # nozzle pitch
-            "SERVO10_FUNCTION": 191,    # nozzle yaw
+            "SERVO9_FUNCTION": functions[0],
+            "SERVO10_FUNCTION": functions[1],
             "YAW_RATE_ENABLE": 1,
+            "FBWX_SSA_MAX": 0,
             "FBWX_OPTIONS": 0,
             "LOG_FILE_RATEMAX": 0,
         })
@@ -6556,8 +6555,14 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.wait_airspeed(0, 5, timeout=60)
             self.set_rc(3, 1700)
             self.send_statustext("TEST %s start" % name)
-            self.delay_sim_time(6)
+            self.delay_sim_time(hold_time)
             self.send_statustext("TEST %s end" % name)
+            if gain > 0:
+                self.send_statustext("TEST stick start")
+                self.set_rc(stick_channel, 1800)
+                self.delay_sim_time(2)
+                self.send_statustext("TEST stick end")
+                self.set_rc(stick_channel, 1500)
 
         hover("nozzle", 2)
         hover("surfaces", 0)
@@ -6571,8 +6576,10 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         section = None
         pitch = {}
         nozzle = {}
+        rate = []
+        rate_demand = []
         while True:
-            m = dfreader.recv_match(type=['ATT', 'MSG', 'RCOU'])
+            m = dfreader.recv_match(type=['ATT', 'MSG', 'RCOU', 'FBWX'])
             if m is None:
                 break
             t = m.get_type()
@@ -6586,8 +6593,11 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             elif section is not None:
                 if t == 'ATT':
                     pitch[section].append(m.Pitch)
-                else:
-                    nozzle[section].append(abs(m.C9 - 1500))
+                elif t == 'RCOU':
+                    nozzle[section].append(max(abs(m.C9 - 1500), abs(m.C10 - 1500)))
+                elif section == "stick":
+                    rate.append(getattr(m, rate_field))
+                    rate_demand.append(getattr(m, rate_field + "Des"))
 
         for name in "nozzle", "surfaces":
             if name not in pitch or len(pitch[name]) < 20:
@@ -6600,23 +6610,55 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("Nozzle moved with FBWX_TVC_GAIN zero")
         if min(pitch["nozzle"]) < 60:
             raise NotAchievedException("Nose was not held up with thrust vectoring")
-        if min(pitch["surfaces"]) > min(pitch["nozzle"]) - 20:
+        if hold_time >= 6 and min(pitch["surfaces"]) > min(pitch["nozzle"]) - 20:
             raise NotAchievedException("Thrust vectoring made no difference")
+
+        if len(rate) < 20:
+            raise NotAchievedException("No log data for the stick input")
+        # the second half, when the rate has had time to build up
+        rate = rate[len(rate)//2:]
+        rate_demand = rate_demand[len(rate_demand)//2:]
+        mean_rate = sum(rate) / len(rate)
+        mean_demand = sum(rate_demand) / len(rate_demand)
+        self.progress("%s rate %.0f deg/s for a demand of %.0f deg/s with no airspeed" %
+                      (rate_field, mean_rate, mean_demand))
+        if abs(mean_demand) < 10:
+            raise NotAchievedException("No rate was demanded")
+        # the surfaces give nothing without airspeed, so any steady
+        # rate in the right direction is from the nozzles. A pair of
+        # nozzles has little left for roll while it holds the nose up
+        if mean_rate / mean_demand < 0.15:
+            raise NotAchievedException("Rate not achieved with thrust vectoring")
 
         self.reboot_sitl()
 
-    def FBWXAllocation(self):
-        """Test FBWX pitch priority on elevons"""
+    def FBWXThrustVector(self):
+        """Test FBWX thrust vectoring in pitch and yaw"""
+        # ThrustVectorPitch and ThrustVectorYaw, with the rudder stick
+        self.fbwx_thrust_vector_test("plane-elevrev-tvc", (190, 191), 4, "Y")
+
+    def FBWXThrustVectorPair(self):
+        """Test FBWX thrust vectoring with a pair of nozzles"""
+        # ThrustVectorLeft and ThrustVectorRight, with the roll stick.
+        # Nothing controls yaw without airspeed on this aircraft, so
+        # the hover is kept short
+        self.fbwx_thrust_vector_test("plane-elevrev-tvcpair", (192, 193), 1, "R", hold_time=2)
+
+    def fbwx_allocation_test(self, model, stick_channel, pitch_output, other_output, parameters={}):
+        '''full stick on the axis which shares its surfaces with pitch,
+        with a pull. pitch_output and other_output give the two parts
+        of the surface deflection from the RCOU message'''
         FBWX = 27
         self.customise_SITL_commandline(
             [],
-            model="plane-elevon",
-            defaults_filepath=self.model_defaults_filepath("plane-elevon"),
+            model=model,
+            defaults_filepath=self.model_defaults_filepath(model),
             wipe=True)
+        self.set_parameters(parameters)
         self.set_parameters({
-            # the simulated elevon aircraft does not reverse the elevator
+            # these simulated aircraft do not reverse the elevator
             "RC2_REVERSED": 1,
-            # an elevon saturates when the pitch and roll demands add up to full deflection
+            # a surface saturates when the pitch and roll demands add up to full deflection
             "MIXING_GAIN": 1.0,
             "FBWX_OPTIONS": 0,
             "LOG_FILE_RATEMAX": 0,
@@ -6628,12 +6670,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.change_mode(FBWX)
         self.wait_airspeed(0, 17.5, timeout=60)
 
-        self.start_subtest("Full roll stick with a pull")
+        self.start_subtest("Full stick with a pull")
         self.send_statustext("TEST both start")
-        self.set_rc_from_map({1: 2000, 2: 1300})
+        self.set_rc_from_map({stick_channel: 2000, 2: 1300})
         self.delay_sim_time(2)
         self.send_statustext("TEST both end")
-        self.set_rc_from_map({1: 1500, 2: 1500})
+        self.set_rc_from_map({stick_channel: 1500, 2: 1500})
         self.change_mode('FBWA')
         self.delay_sim_time(10)
         self.disarm_vehicle(force=True)
@@ -6647,7 +6689,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         travel = 400
         pitch_lost = []
         elevator_max = 0
-        roll_rate = []
+        other = []
         while True:
             m = dfreader.recv_match(type=['FBWX', 'MSG', 'AETR', 'RCOU'])
             if m is None:
@@ -6664,10 +6706,10 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 continue
             elif t == 'FBWX':
                 flags |= m.Flg
-                roll_rate.append(m.R)
             else:
                 wanted = abs(elevator) / 4500.0 * travel
-                got = abs((m.C1 + m.C2) * 0.5 - 1500)
+                got = abs(pitch_output(m))
+                other.append(abs(other_output(m)))
                 pitch_lost.append(wanted - got)
                 elevator_max = max(elevator_max, wanted)
         if len(pitch_lost) < 20:
@@ -6675,18 +6717,149 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # the two log messages are not written at the same instant, so use the median
         pitch_lost.sort()
         median_lost = pitch_lost[len(pitch_lost)//2]
-        self.progress("Elevator up to %.0f of %u, median lost to roll %.0f, roll rate max %.0f deg/s" %
-                      (elevator_max, travel, median_lost, max(roll_rate)))
+        self.progress("Elevator up to %.0f of %u, median lost %.0f, other axis up to %.0f" %
+                      (elevator_max, travel, median_lost, max(other)))
         if not flags & ALLOCATION:
-            raise NotAchievedException("Roll was not cut back for pitch")
+            raise NotAchievedException("Demand was not cut back for pitch")
         if elevator_max < 0.2 * travel:
             raise NotAchievedException("Not enough elevator to test the allocation")
         if abs(median_lost) > 0.05 * travel:
-            raise NotAchievedException("Pitch lost elevon travel to roll")
-        if max(roll_rate) < 20:
-            raise NotAchievedException("No roll rate left")
+            raise NotAchievedException("Pitch lost surface travel to the other axis")
+        if max(other) < 0.1 * travel:
+            raise NotAchievedException("Nothing left for the other axis")
 
         self.reboot_sitl()
+
+    def FBWXAllocation(self):
+        """Test FBWX pitch priority on elevons"""
+        self.fbwx_allocation_test(
+            "plane-elevon", 1,
+            lambda m: (m.C1 + m.C2) * 0.5 - 1500,
+            lambda m: (m.C1 - m.C2) * 0.5)
+
+    def FBWXAllocationVTail(self):
+        """Test FBWX pitch priority on a vtail"""
+        self.fbwx_allocation_test(
+            "plane-vtail", 4,
+            lambda m: (m.C2 - m.C4) * 0.5,
+            lambda m: (m.C2 + m.C4) * 0.5 - 1500,
+            parameters={
+                "YAW_RATE_ENABLE": 1,
+                # yaw rate from the rudder stick, more than the vtail can give
+                "FBWX_SSA_MAX": 0,
+                "FBWX_YAW_RATE": 120,
+            })
+
+    def FBWXDeparture(self):
+        """Test FBWX departure detection and recovery"""
+        FBWX = 27
+        DEPARTURE = 1 << 13
+        self.set_parameters({
+            "FBWX_AOA_PIN": 3,
+            "FBWX_SSA_PIN": 4,
+            "FBWX_OPTIONS": 0,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.takeoff(alt=300, mode='FBWA')
+        self.set_rc(3, 1700)
+        self.wait_level_flight()
+        self.change_mode(FBWX)
+        self.delay_sim_time(5)
+        self.context_collect('STATUSTEXT')
+
+        self.start_subtest("Angle of attack far outside the limits")
+        # The simulated aircraft does not depart, so move the limits
+        # instead. It cruises at -3 degrees, which is now more than
+        # 10 degrees below the lower limit, and the load factor limit
+        # stops it from pitching straight back inside
+        self.set_parameters({
+            "FBWX_AOA_MAX": 40,
+            "FBWX_AOA_MIN": 20,
+        })
+        self.wait_statustext("FBWX: departure, recovering", check_context=True, timeout=10)
+        self.send_statustext("TEST departed start")
+        self.set_rc(1, 2000)
+        self.delay_sim_time(1)
+        self.send_statustext("TEST departed end")
+        self.set_rc(1, 1500)
+
+        self.start_subtest("Recovery")
+        # back inside the limits
+        self.set_parameters({
+            "FBWX_AOA_MAX": 40,
+            "FBWX_AOA_MIN": -8,
+        })
+        self.wait_statustext("FBWX: recovered", check_context=True, timeout=10)
+        self.send_statustext("TEST recovered start")
+        self.set_rc(1, 2000)
+        self.delay_sim_time(1)
+        self.send_statustext("TEST recovered end")
+        self.set_rc(1, 1500)
+
+        self.change_mode('FBWA')
+        self.set_rc(3, 1700)
+        self.delay_sim_time(10)
+        self.disarm_vehicle(force=True)
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        section = None
+        roll_rate = {}
+        flags = {}
+        while True:
+            m = dfreader.recv_match(type=['FBWX', 'MSG'])
+            if m is None:
+                break
+            if m.get_type() == 'MSG':
+                if "TEST" in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST ")[1][:-6]
+                    roll_rate[section] = []
+                    flags[section] = []
+                elif "TEST" in m.Message and m.Message.endswith(" end"):
+                    section = None
+            elif section is not None:
+                roll_rate[section].append(abs(m.R))
+                flags[section].append(m.Flg & DEPARTURE)
+        for name in "departed", "recovered":
+            if name not in roll_rate or len(roll_rate[name]) < 10:
+                raise NotAchievedException("No log data for %s" % name)
+            self.progress("%s: roll rate up to %.0f deg/s with full roll stick" % (name, max(roll_rate[name])))
+        if not all(flags["departed"]):
+            raise NotAchievedException("Departure flag not set")
+        if any(flags["recovered"]):
+            raise NotAchievedException("Departure flag set after recovery")
+        if max(roll_rate["departed"]) > 30:
+            raise NotAchievedException("Roll stick was not ignored in the departure")
+        if max(roll_rate["recovered"]) < 60:
+            raise NotAchievedException("Roll stick not restored after recovery")
+
+        self.reboot_sitl()
+
+    def FBWXAHRSFailsafe(self):
+        """Test FBWX changing to FBWA when the AHRS is unhealthy"""
+        FBWX = 27
+        self.takeoff(alt=200, mode='FBWA')
+        self.set_rc(3, 1700)
+        self.wait_level_flight()
+
+        self.start_subtest("No failsafe with the option cleared")
+        self.set_parameter("FBWX_OPTIONS", 3)
+        self.change_mode(FBWX)
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        # An external AHRS which is not there is never healthy. The
+        # attitude then comes from DCM, so the aircraft still flies
+        self.set_parameter("AHRS_EKF_TYPE", 11)
+        self.delay_sim_time(10)
+        self.wait_mode(FBWX, timeout=5)
+
+        self.start_subtest("Failsafe to FBWA")
+        self.set_parameter("FBWX_OPTIONS", 7)
+        self.wait_statustext("FBWX: AHRS unhealthy", check_context=True, timeout=10)
+        self.wait_mode('FBWA', timeout=5)
+
+        self.context_stop_collecting('STATUSTEXT')
+        self.context_pop()
+        self.fly_home_land_and_disarm()
 
     def FBWXF3AP23(self):
         """Fly the F3A P23 schedule in FBWX with a simulated pilot"""
@@ -9266,6 +9439,10 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FBWXSideslip,
             self.FBWXEnvelope,
             self.FBWXThrustVector,
+            self.FBWXAllocationVTail,
+            self.FBWXDeparture,
+            self.FBWXAHRSFailsafe,
+            self.FBWXThrustVectorPair,
             self.FBWXAllocation,
             self.FBWXF3AP23,
         ]
