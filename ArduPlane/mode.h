@@ -298,6 +298,7 @@ public:
         SPEED_PROTECTION = (1U << 12),  // Throttle or load factor changed to keep airspeed within limits
         DEPARTURE        = (1U << 13),  // Departure from controlled flight, recovering
         SHOW             = (1U << 14),  // Show sub-mode, relaxed angle of attack limit
+        ALLOCATION       = (1U << 15),  // Roll or yaw output reduced to keep pitch authority on shared surfaces
     };
 
     // FBWX_OPTIONS bits
@@ -315,11 +316,18 @@ public:
 protected:
 
     bool _enter() override;
+    void _exit() override;
 
 private:
 
     // work out which control axes have a surface assigned
     void update_surfaces();
+
+    // share surfaces which serve two axes, with priority to pitch, then roll, then yaw
+    void allocate(float &roll_out, float pitch_out, float &yaw_out);
+
+    // thrust vectoring nozzle outputs
+    void output_thrust_vector(float roll_out, float pitch_out, float yaw_out);
 
     // true if rudder is under closed loop yaw rate control
     bool yaw_rate_control() const;
@@ -386,6 +394,8 @@ private:
     AP_Float aoa_p;
     AP_Int8 show_channel;
     AP_Int16 options;
+    AP_Float tvc_gain;
+    AP_Float tvc_speed;
 
     // an analog vane measuring an airflow angle
     struct Vane {
@@ -435,6 +445,10 @@ private:
         bool roll;
         bool pitch;
         bool yaw;
+        bool elevons;       // roll and pitch share surfaces
+        bool vtail;         // pitch and yaw share surfaces
+        bool nozzle;        // thrust vectoring nozzle for pitch or yaw
+        bool nozzle_pair;   // pair of nozzles for pitch and roll
     } surfaces;
 
     // sideslip control state

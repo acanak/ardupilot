@@ -220,6 +220,23 @@ const AP_Param::GroupInfo ModeFBWX::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("OPTIONS", 25, ModeFBWX, options, 7),
 
+    // @Param: TVC_GAIN
+    // @DisplayName: FBWX thrust vectoring gain
+    // @Description: Deflection of the thrust vectoring nozzles as a proportion of the control surface deflection for the same axis. Nozzles are the outputs with the ThrustVectorPitch and ThrustVectorYaw functions, or the ThrustVectorLeft and ThrustVectorRight pair which give pitch when moved together and roll when moved apart. A value of zero keeps the nozzles centred.
+    // @Range: 0 4
+    // @Increment: 0.1
+    // @User: Standard
+    AP_GROUPINFO("TVC_GAIN", 26, ModeFBWX, tvc_gain, 1),
+
+    // @Param: TVC_SPD
+    // @DisplayName: FBWX thrust vectoring airspeed
+    // @Description: Equivalent airspeed up to which the thrust vectoring nozzles are fully used. Above it their deflection is reduced, reaching zero at twice this airspeed, so that at high speed the control surfaces do the work. A value of zero uses the nozzles at all airspeeds.
+    // @Units: m/s
+    // @Range: 0 100
+    // @Increment: 1
+    // @User: Standard
+    AP_GROUPINFO("TVC_SPD", 27, ModeFBWX, tvc_speed, 0),
+
     AP_GROUPEND
 };
 
@@ -261,6 +278,79 @@ void ModeFBWX::update_surfaces()
     surfaces.yaw = SRV_Channels::function_assigned(SRV_Channel::k_rudder) ||
                    vtail ||
                    dspoilers;
+
+    surfaces.elevons = elevons;
+    surfaces.vtail = vtail;
+    surfaces.nozzle = SRV_Channels::function_assigned(SRV_Channel::k_thrust_vector_pitch) ||
+                      SRV_Channels::function_assigned(SRV_Channel::k_thrust_vector_yaw);
+    surfaces.nozzle_pair = pair_assigned(SRV_Channel::k_thrust_vector_left, SRV_Channel::k_thrust_vector_right);
+}
+
+/*
+  Keep pitch authority on surfaces which serve two axes. The elevon
+  and vtail mixers add the two demands and clip the sum, so a large
+  roll or yaw demand takes deflection away from pitch. Here the roll
+  demand on elevons and the yaw demand on a vtail are cut back to
+  what pitch leaves free, and the integrator of the axis which was
+  cut back is bled off so it does not wind up.
+
+  The demands are the scaled outputs for the aileron, elevator and
+  rudder functions, -4500 to 4500.
+ */
+void ModeFBWX::allocate(float &roll_out, float pitch_out, float &yaw_out)
+{
+    if (!is_positive(plane.g.mixing_gain)) {
+        return;
+    }
+    // the mixers saturate an output at this sum of the two demands
+    const float limit = SERVO_MAX / plane.g.mixing_gain;
+    const float room = MAX(limit - fabsf(pitch_out), 0);
+
+    if (surfaces.elevons && fabsf(roll_out) > room) {
+        roll_out = constrain_float(roll_out, -room, room);
+        plane.rollController.decay_I();
+        flags |= uint16_t(Flag::ALLOCATION);
+    }
+    if (surfaces.vtail && fabsf(yaw_out) > room) {
+        yaw_out = constrain_float(yaw_out, -room, room);
+        plane.yawController.decay_I();
+        flags |= uint16_t(Flag::ALLOCATION);
+    }
+}
+
+/*
+  Thrust vectoring. The nozzles follow the control surface demand
+  for their axis, so they add to the surfaces at all times and carry
+  on working when the surfaces lose their grip at low airspeed. A
+  pair of nozzles shares pitch and roll, with priority to pitch.
+ */
+void ModeFBWX::output_thrust_vector(float roll_out, float pitch_out, float yaw_out)
+{
+    if (!surfaces.nozzle && !surfaces.nozzle_pair) {
+        return;
+    }
+    float gain = MAX(tvc_gain.get(), 0);
+    float eas;
+    if (is_positive(tvc_speed.get()) && ahrs.airspeed_EAS(eas)) {
+        gain *= constrain_float(2 - eas / tvc_speed.get(), 0, 1);
+    }
+    const float pitch = constrain_float(pitch_out * gain, -SERVO_MAX, SERVO_MAX);
+    const float yaw = constrain_float(yaw_out * gain, -SERVO_MAX, SERVO_MAX);
+    const float room = SERVO_MAX - fabsf(pitch);
+    const float roll = constrain_float(roll_out * gain, -room, room);
+
+    SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_pitch, pitch);
+    SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_yaw, yaw);
+    SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_left, pitch + roll);
+    SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_right, pitch - roll);
+}
+
+/*
+  centre the nozzles, the other modes do not use them
+ */
+void ModeFBWX::_exit()
+{
+    output_thrust_vector(0, 0, 0);
 }
 
 /*
@@ -876,10 +966,8 @@ void ModeFBWX::run()
 
     const float speed_scaler = plane.get_speed_scaler();
 
-    SRV_Channels::set_output_scaled(SRV_Channel::k_aileron,
-                                    plane.rollController.get_rate_out(rate_dem_dps.x, speed_scaler));
-    SRV_Channels::set_output_scaled(SRV_Channel::k_elevator,
-                                    plane.pitchController.get_rate_out(rate_dem_dps.y, speed_scaler));
+    float aileron = plane.rollController.get_rate_out(rate_dem_dps.x, speed_scaler);
+    const float elevator = plane.pitchController.get_rate_out(rate_dem_dps.y, speed_scaler);
 
     float rudder;
     if (use_yaw_rate) {
@@ -891,7 +979,12 @@ void ModeFBWX::run()
         // no yaw surface, only the steering output is of any use
         rudder = plane.rudder_input();
     }
+    allocate(aileron, elevator, rudder);
+
+    SRV_Channels::set_output_scaled(SRV_Channel::k_aileron, aileron);
+    SRV_Channels::set_output_scaled(SRV_Channel::k_elevator, elevator);
     output_rudder_and_steering(rudder);
+    output_thrust_vector(aileron, elevator, use_yaw_rate ? rudder : 0);
 
     if (use_yaw_rate) {
         flags |= uint16_t(Flag::YAW_RATE_CONTROL);
