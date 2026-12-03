@@ -560,11 +560,11 @@ değilse atlanırlar. Parametreler: `Tools/autotest/models/plane-jsbsim-f22.parm
 
 Bu modelden çıkan ayar dersleri:
 
-* **`FBWX_NZ_P` ve `FBWX_NZ_I` hızla ters orantılı seçilmelidir.** 1 g'lik
+* **`FBWX_NZ_P` ve `FBWX_NZ_I` hızlı uçakta düşürülmelidir.** 1 g'lik
   hata için gereken pitch hızı g/V'dir: 20 m/s'de 28 °/s, 190 m/s'de 3 °/s.
   Varsayılan 10 ve 20 ile jet, 3,5 g sınırını 4,03 g'ye kadar aştı;
-  2,5 ve 5 ile tepe 3,91 g oldu. Başlangıç için `NZ_P ≈ 500 / V_seyir`,
-  `NZ_I ≈ 2 × NZ_P` kullanın (V m/s).
+  2,5 ve 5 ile tepe 3,91 g oldu. Jet için başka değer denenmedi, bir
+  formül doğrulanmadı.
 * **Düşük hız koruması yalnızca gaz ekler.** Gaz çubuğu tam kapalıyken
   devreye girmez (iniş için). Tam çekiş dikeye kadar tutulursa ve itki
   ağırlıktan azsa uçak `AIRSPEED_MIN`'in yarısının altına düşer; orada
