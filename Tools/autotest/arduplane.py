@@ -5710,6 +5710,80 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
 
+    def FBWX(self):
+        '''Test FBWX mode surface check, rate demand and attitude hold'''
+        FBWX = 27
+        roll_rate = 90
+        self.set_parameters({
+            "FBWX_RLL_RATE": roll_rate,
+            "FBWX_PIT_RATE": 60,
+        })
+
+        self.start_subtest("Mode must be refused without a roll surface")
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.set_parameter("SERVO1_FUNCTION", 0)
+        # output function assignments are refreshed at 1Hz
+        self.delay_sim_time(2)
+        self.run_cmd_do_set_mode(FBWX, want_result=mavutil.mavlink.MAV_RESULT_FAILED)
+        self.wait_statustext("FBWX: no roll control surface", check_context=True)
+        self.context_pop()
+
+        self.takeoff(alt=200, mode='FBWA')
+        self.set_rc(3, 2000)
+        self.change_mode(FBWX)
+
+        def roll_deg():
+            return math.degrees(self.assert_receive_message('ATTITUDE').roll)
+
+        def pitch_deg():
+            return math.degrees(self.assert_receive_message('ATTITUDE').pitch)
+
+        self.start_subtest("Pitch attitude hold with neutral sticks")
+        self.set_rc(2, 1300)
+        self.wait_pitch(20, accuracy=5)
+        self.set_rc(2, 1500)
+        self.delay_sim_time(0.5)
+        held = pitch_deg()
+        self.progress("Holding pitch %.1f" % held)
+        self.wait_pitch(held, accuracy=5, minimum_duration=3, timeout=10)
+        self.set_rc(2, 1700)
+        self.wait_pitch(0, accuracy=5)
+        self.set_rc(2, 1500)
+
+        self.start_subtest("Roll attitude hold with neutral sticks")
+        self.set_rc(1, 1700)
+        self.wait_roll(30, accuracy=10)
+        self.set_rc(1, 1500)
+        self.delay_sim_time(0.5)
+        held = roll_deg()
+        self.progress("Holding roll %.1f" % held)
+        if abs(held) < 15:
+            raise NotAchievedException("Roll was not held (%.1f)" % held)
+        self.wait_roll(held, accuracy=10, minimum_duration=3, timeout=10)
+
+        self.start_subtest("Roll rate demand and axial roll")
+        self.set_rc(1, 2000)
+        self.delay_sim_time(0.5)
+        self.wait_message_field_values('ATTITUDE', {
+            "rollspeed": math.radians(roll_rate),
+        }, epsilon=math.radians(roll_rate*0.25), timeout=5)
+        self.wait_roll(-150, accuracy=30)
+        self.wait_roll(0, accuracy=30)
+        self.set_rc(1, 1500)
+        self.wait_roll(0, accuracy=30, minimum_duration=2, timeout=10)
+
+        self.start_subtest("Loop")
+        self.set_rc(2, 1000)
+        self.wait_pitch(-60, accuracy=20)
+        self.wait_pitch(0, accuracy=20)
+        self.set_rc(2, 1500)
+
+        self.change_mode('FBWA')
+        self.set_rc(3, 1700)
+        self.wait_level_flight()
+        self.fly_home_land_and_disarm()
+
     def AerobaticsScripting(self):
         '''Fixed Wing Aerobatics'''
         applet_script = "Aerobatics/FixedWing/plane_aerobatics.lua"
@@ -8156,6 +8230,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.ScriptedArmingChecksAppletRally,
             self.PlaneFollowAppletSanity,
             self.PreflightRebootComponent,
+            self.FBWX,
         ]
 
     def tests1c(self):
