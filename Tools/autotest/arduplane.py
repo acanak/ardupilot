@@ -6348,6 +6348,179 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         self.reboot_sitl()
 
+    def FBWXEnvelope(self):
+        """Test FBWX envelope protection"""
+        FBWX = 27
+        airspeed_min = self.get_parameter("AIRSPEED_MIN")
+        airspeed_max = self.get_parameter("AIRSPEED_MAX")
+        aoa_max = 0
+        aoa_show = 3
+        self.set_parameters({
+            "FBWX_AOA_PIN": 3,
+            "FBWX_SSA_PIN": 4,
+            # the wing of the simulated aircraft has zero lift at -4.6
+            # degrees and flies at -3 in the cruise, so a limit of
+            # zero is reached well inside the load factor limits
+            "FBWX_AOA_MAX": aoa_max,
+            "FBWX_AOA_MIN": -12,
+            "FBWX_AOA_SHOW": aoa_show,
+            "FBWX_SHOW_CH": 6,
+            "FBWX_OPTIONS": 0,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.set_rc(6, 1000)
+
+        self.takeoff(alt=300, mode='FBWA')
+        self.set_rc(3, 1300)
+        self.wait_level_flight()
+        self.change_mode(FBWX)
+        self.context_collect('STATUSTEXT')
+
+        def pull(name):
+            self.start_subtest(name)
+            self.set_rc(3, 1300)
+            self.wait_airspeed(0, 17, timeout=60)
+            self.send_statustext("TEST %s start" % name)
+            self.set_rc(2, 1000)
+            self.delay_sim_time(5)
+            self.send_statustext("TEST %s end" % name)
+            self.set_rc(2, 1500)
+            # get the nose back to the horizon
+            self.set_rc(2, 1700)
+            self.wait_pitch(0, accuracy=15, timeout=30)
+            self.set_rc(2, 1500)
+            self.delay_sim_time(5)
+
+        pull("AoA limit")
+        self.set_rc(6, 2000)
+        pull("AoA show")
+        self.set_rc(6, 1000)
+
+        self.start_subtest("Low airspeed raises the throttle")
+        self.set_parameters({
+            "FBWX_AOA_MAX": 12,
+            "FBWX_OPTIONS": 1,
+        })
+        self.set_rc(3, 1100)
+        self.send_statustext("TEST Low speed start")
+        self.delay_sim_time(40)
+        self.send_statustext("TEST Low speed end")
+
+        self.start_subtest("High airspeed lowers the throttle and raises the nose")
+        self.set_parameter("FBWX_OPTIONS", 2)
+        self.set_rc(3, 2000)
+        self.wait_airspeed(20, 100, timeout=60)
+        self.send_statustext("TEST Overspeed start")
+        self.set_rc(2, 1800)
+        self.wait_pitch(-45, accuracy=5, timeout=30)
+        self.set_rc(2, 1500)
+        self.delay_sim_time(15)
+        self.send_statustext("TEST Overspeed end")
+        self.set_rc(3, 1500)
+
+        self.start_subtest("AoA sensor fault")
+        self.set_parameter("FBWX_AOA_VZERO", 1.0)
+        self.wait_statustext("FBWX: AoA sensor fault", check_context=True, timeout=10)
+        self.send_statustext("TEST Fault start")
+        self.delay_sim_time(3)
+        self.send_statustext("TEST Fault end")
+        self.set_parameter("FBWX_AOA_VZERO", 2.5)
+        self.wait_statustext("FBWX: air data sensors OK", check_context=True, timeout=10)
+
+        self.disarm_vehicle(force=True)
+
+        AOA_SENSOR = 1 << 6
+        AIR_DATA_FAULT = 1 << 8
+        AOA_LIMIT = 1 << 11
+        SPEED_PROTECTION = 1 << 12
+        DEPARTURE = 1 << 13
+        SHOW = 1 << 14
+        dfreader = self.dfreader_for_current_onboard_log()
+        section = None
+        stats = {}
+        airspeed = 0
+        pitch = 0
+        while True:
+            m = dfreader.recv_match(type=['FBWX', 'MSG', 'ARSP', 'ATT'])
+            if m is None:
+                break
+            t = m.get_type()
+            if t == 'MSG':
+                if "TEST" in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST ")[1][:-6]
+                    stats[section] = {"aoa": [], "nz": [], "airspeed": [], "pitch": [], "flags": 0, "noflags": 0}
+                elif "TEST" in m.Message and m.Message.endswith(" end"):
+                    section = None
+                continue
+            if t == 'ARSP':
+                if m.I == 0:
+                    airspeed = m.Airspeed
+                continue
+            if t == 'ATT':
+                pitch = m.Pitch
+                continue
+            if m.Flg & DEPARTURE:
+                raise NotAchievedException("Unexpected departure")
+            if section is None:
+                continue
+            st = stats[section]
+            st["aoa"].append(m.AoA)
+            st["nz"].append(m.Nz)
+            st["airspeed"].append(airspeed)
+            st["pitch"].append(pitch)
+            st["flags"] |= m.Flg
+            st["noflags"] |= ~m.Flg
+
+        for name in "AoA limit", "AoA show", "Low speed", "Overspeed", "Fault":
+            if name not in stats or len(stats[name]["aoa"]) < 20:
+                raise NotAchievedException("No log data for %s" % name)
+
+        st = stats["AoA limit"]
+        self.progress("AoA limit: AoA max %.1f, load factor max %.1f" % (max(st["aoa"]), max(st["nz"])))
+        if not st["flags"] & AOA_LIMIT:
+            raise NotAchievedException("AoA limit was not reached")
+        if max(st["aoa"]) > aoa_max + 2:
+            raise NotAchievedException("AoA limit exceeded")
+        if max(st["aoa"]) < aoa_max - 2:
+            raise NotAchievedException("AoA limit not used")
+        limit_max = max(st["aoa"])
+
+        st = stats["AoA show"]
+        self.progress("AoA show: AoA max %.1f, load factor max %.1f" % (max(st["aoa"]), max(st["nz"])))
+        if not st["flags"] & SHOW:
+            raise NotAchievedException("Show sub-mode not selected")
+        if max(st["aoa"]) > aoa_show + 2:
+            raise NotAchievedException("Show AoA limit exceeded")
+        if max(st["aoa"]) < limit_max + 1.5:
+            raise NotAchievedException("Show sub-mode did not relax the AoA limit")
+
+        st = stats["Low speed"]
+        self.progress("Low speed: airspeed min %.1f" % min(st["airspeed"]))
+        if not st["flags"] & SPEED_PROTECTION:
+            raise NotAchievedException("Throttle was not raised")
+        if min(st["airspeed"]) < airspeed_min:
+            raise NotAchievedException("Airspeed fell below AIRSPEED_MIN")
+
+        st = stats["Overspeed"]
+        self.progress("Overspeed: airspeed max %.1f, final pitch %.0f" % (max(st["airspeed"]), st["pitch"][-1]))
+        if not st["flags"] & SPEED_PROTECTION:
+            raise NotAchievedException("No overspeed protection")
+        if max(st["airspeed"]) > 1.2 * airspeed_max:
+            raise NotAchievedException("Airspeed too high")
+        if st["pitch"][-1] < -15:
+            raise NotAchievedException("Nose was not raised")
+
+        st = stats["Fault"]
+        if not st["flags"] & AIR_DATA_FAULT:
+            raise NotAchievedException("AIR_DATA_FAULT not set")
+        if not st["noflags"] & AOA_SENSOR:
+            raise NotAchievedException("Faulty AoA sensor still in use")
+        self.progress("Fault: AoA used %.1f to %.1f" % (min(st["aoa"]), max(st["aoa"])))
+        if max(st["aoa"]) > 15:
+            raise NotAchievedException("AoA from the faulty sensor was used")
+
+        self.reboot_sitl()
+
     def FBWXF3AP23(self):
         """Fly the F3A P23 schedule in FBWX with a simulated pilot"""
         # The manoeuvres are those of the scripted aerobatics schedule
@@ -6431,6 +6604,9 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             "FBWX_SSA_PIN": 4,
             "FBWX_G_MAX": g_max,
             "FBWX_G_MIN": g_min,
+            # zero lift is at -4.6 degrees on this wing, make the
+            # limits even about that
+            "FBWX_AOA_MIN": -21,
             "FBWX_RLL_RATE": roll_rate_max,
             "LOG_FILE_RATEMAX": 0,
             "TKOFF_ALT": 150,
@@ -8921,6 +9097,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FBWX,
             self.FBWXLoadFactor,
             self.FBWXSideslip,
+            self.FBWXEnvelope,
             self.FBWXF3AP23,
         ]
 
