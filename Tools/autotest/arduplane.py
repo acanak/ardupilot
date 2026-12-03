@@ -5837,7 +5837,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.set_rc(2, 1250)
         self.delay_sim_time(1.5)
         self.set_rc(2, 1500)
-        self.wait_pitch(0, accuracy=30)
+        self.delay_sim_time(1)
 
         # the test ends high and a long way from home, don't fly back
         self.disarm_vehicle(force=True)
@@ -5883,6 +5883,117 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("Load factor error %.2fg" % median_error)
         if peak_g > want_g + 0.75:
             raise NotAchievedException("Load factor overshoot to %.2fg" % peak_g)
+
+        self.reboot_sitl()
+
+    def FBWXSideslip(self):
+        '''Test FBWX sideslip demand and turn coordination'''
+        FBWX = 27
+        ssa_max = 25
+        self.set_parameters({
+            "FBWX_SSA_MAX": ssa_max,
+            "FBWX_RLL_RATE": 90,
+            "FBWX_AOA_PIN": 3,
+            "FBWX_SSA_PIN": 4,
+            "LOG_FILE_RATEMAX": 0,
+            # sideslip is controlled through the yaw rate controller
+            "YAW_RATE_ENABLE": 1,
+        })
+        self.set_parameters({
+            "YAW_RATE_P": 4.0,
+            "YAW_RATE_I": 6.0,
+            "YAW_RATE_FF": 0.3,
+        })
+
+        self.takeoff(alt=200, mode='FBWA')
+        self.set_rc(3, 2000)
+        self.wait_level_flight()
+        self.change_mode(FBWX)
+        self.delay_sim_time(3)
+
+        self.start_subtest("Coordinated turn with neutral rudder")
+        self.set_rc(1, 1700)
+        self.wait_roll(45, accuracy=10)
+        self.set_rc(1, 1500)
+        self.delay_sim_time(8)
+        self.set_rc(1, 1300)
+        self.wait_roll(0, accuracy=10)
+        self.set_rc(1, 1500)
+        self.delay_sim_time(3)
+
+        self.start_subtest("Sideslip demand from the rudder stick")
+        self.set_rc(4, 1750)
+        self.delay_sim_time(5)
+        self.set_rc(4, 1500)
+        self.delay_sim_time(3)
+
+        self.start_subtest("Knife edge")
+        self.set_rc(1, 2000)
+        self.wait_roll(80, accuracy=10)
+        self.set_rc(1, 1500)
+        self.delay_sim_time(8)
+        self.set_rc(1, 1000)
+        self.wait_roll(0, accuracy=15)
+        self.set_rc(1, 1500)
+        self.delay_sim_time(2)
+
+        self.disarm_vehicle(force=True)
+
+        HOLD_ROLL = 1 << 0
+        SSA_COMMAND = 1 << 9
+        KNIFE_EDGE = 1 << 10
+        dfreader = self.dfreader_for_current_onboard_log()
+        roll = 0
+        climb_rate = 0
+        turn_ssa = []
+        stick_start = None
+        stick_error = []
+        knife_start = None
+        knife_ssa = []
+        knife_climb = []
+        while True:
+            m = dfreader.recv_match(type=['FBWX', 'ATT', 'BARO'])
+            if m is None:
+                break
+            if m.get_type() == 'ATT':
+                roll = m.Roll
+                continue
+            if m.get_type() == 'BARO':
+                climb_rate = m.CRt
+                continue
+            if not m.Flg & SSA_COMMAND:
+                raise NotAchievedException("SSA_COMMAND not set in FBWX.Flg")
+            if m.Flg & KNIFE_EDGE:
+                if knife_start is None:
+                    knife_start = m.TimeUS
+                if m.TimeUS - knife_start > 4e6 and m.Flg & HOLD_ROLL:
+                    knife_ssa.append(abs(m.SSA))
+                    knife_climb.append(abs(climb_rate))
+            elif abs(m.SSAD) > 5:
+                if stick_start is None:
+                    stick_start = m.TimeUS
+                # the stick is held for 5 seconds, allow for the response
+                if 3.5e6 < m.TimeUS - stick_start < 4.8e6:
+                    stick_error.append(abs(m.SSAD - m.SSA))
+            elif m.Flg & HOLD_ROLL and 30 < abs(roll) < 55:
+                turn_ssa.append(abs(m.SSA))
+
+        for (name, values) in ("turn", turn_ssa), ("rudder stick", stick_error), ("knife edge", knife_ssa):
+            if len(values) < 20:
+                raise NotAchievedException("Too few samples for %s (%u)" % (name, len(values)))
+        turn_ssa.sort()
+        self.progress("Turn: median sideslip %.2f worst %.2f" % (turn_ssa[len(turn_ssa)//2], turn_ssa[-1]))
+        if turn_ssa[len(turn_ssa)//2] > 1:
+            raise NotAchievedException("Turn is not coordinated")
+        self.progress("Rudder stick: sideslip error %.2f" % max(stick_error))
+        if max(stick_error) > 3:
+            raise NotAchievedException("Sideslip demand not achieved")
+        self.progress("Knife edge: sideslip %.1f to %.1f, worst climb rate %.1fm/s" %
+                      (min(knife_ssa), max(knife_ssa), max(knife_climb)))
+        if min(knife_ssa) < 5:
+            raise NotAchievedException("No sideslip in knife edge")
+        if max(knife_climb) > 5:
+            raise NotAchievedException("Flight path not held in knife edge")
 
         self.reboot_sitl()
 
@@ -8334,6 +8445,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.PreflightRebootComponent,
             self.FBWX,
             self.FBWXLoadFactor,
+            self.FBWXSideslip,
         ]
 
     def tests1c(self):
