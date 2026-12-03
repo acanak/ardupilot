@@ -6999,11 +6999,173 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             m = dfreader.recv_match(type='PRF')
             if m is None:
                 break
-            changes.append((m.From, m.To, m.Rsn))
+            changes.append((m.From, m.To, m.Rsn, m.Ok))
         self.progress("Profile changes logged: %s" % str(changes))
-        for want in (1, 2, 1), (2, 1, 1), (1, 0, 3), (0, 2, 3), (2, 0, 4), (0, 1, 1):
+        for want in (1, 2, 1, 1), (2, 1, 1, 1), (1, 0, 3, 1), (0, 2, 3, 1), (2, 0, 4, 1), (0, 1, 1, 1):
             if want not in changes:
                 raise NotAchievedException("Profile change %s not logged" % str(want))
+
+    def FlightProfilesServos(self):
+        """Test a flight profile with its own control surface setup"""
+        PROFILE_SWITCH = 187
+        USE_SERVOS = 1 << 0
+        USE_MIXER = 1 << 5
+        FLAP = 2
+        AILERON = 4
+        ELEVATOR = 19
+        FLAPERON_LEFT = 24
+        FLAPERON_RIGHT = 25
+        ELEVON_LEFT = 77
+        ELEVON_RIGHT = 78
+        self.customise_SITL_commandline([], model="plane-elevrev-surfaces", wipe=True)
+        self.set_parameters({
+            "PRF_ENABLE": 1,
+            "RC9_OPTION": PROFILE_SWITCH,
+            # the base setup: two elevator halves and two flaps
+            "SERVO5_FUNCTION": ELEVATOR,
+            # the elevator servos of this aircraft are reversed
+            "SERVO5_REVERSED": 1,
+            "SERVO6_FUNCTION": FLAP,
+            "SERVO8_FUNCTION": FLAP,
+            "SERVO8_REVERSED": 1,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.set_rc(9, 1000)
+        self.reboot_sitl()
+        self.set_parameters({
+            # profile 1 flies the base setup. Profile 2 uses the tail
+            # halves as elevons and the flaps as flaperons
+            "PRF2_USE": USE_SERVOS | USE_MIXER,
+            "PRF2_MIX_GAIN": 1.0,
+            "PRF2_S1_CH": 2,
+            "PRF2_S1_FUNCTION": ELEVON_LEFT,
+            "PRF2_S1_REVERSED": 1,
+            "PRF2_S2_CH": 5,
+            "PRF2_S2_FUNCTION": ELEVON_RIGHT,
+            "PRF2_S2_REVERSED": 1,
+            "PRF2_S3_CH": 6,
+            "PRF2_S3_FUNCTION": FLAPERON_LEFT,
+            "PRF2_S3_MIN": 1200,
+            "PRF2_S3_MAX": 1800,
+            "PRF2_S4_CH": 8,
+            "PRF2_S4_FUNCTION": FLAPERON_RIGHT,
+            "PRF2_S4_MIN": 1200,
+            "PRF2_S4_MAX": 1800,
+            # profile 3 leaves the aircraft without a roll surface
+            "PRF3_USE": USE_SERVOS,
+            "PRF3_S1_CH": 1,
+            "PRF3_S1_FUNCTION": 0,
+        })
+
+        self.start_subtest("A profile which can not be flown stops arming")
+        self.wait_ready_to_arm(require_absolute=False, check_prearm_bit=False)
+        self.assert_prearm_failure("Profile 3: no roll surface", other_prearm_failures_fatal=False)
+
+        self.start_subtest("A profile which can not be flown is refused")
+        self.context_collect('STATUSTEXT')
+        self.set_rc(9, 2000)
+        self.wait_statustext("Profile 3 refused: no roll surface", check_context=True)
+        self.assert_parameter_value("SERVO1_FUNCTION", AILERON)
+
+        self.start_subtest("A profile can not take over a motor output")
+        self.set_parameters({
+            "PRF3_S1_CH": 3,
+            "PRF3_S1_FUNCTION": AILERON,
+        })
+        self.assert_prearm_failure("Profile 3: output is not a control", other_prearm_failures_fatal=False)
+        self.set_parameter("PRF3_USE", 0)
+        self.set_rc(9, 1000)
+
+        base = {
+            "SERVO2_FUNCTION": ELEVATOR,
+            "SERVO5_FUNCTION": ELEVATOR,
+            "SERVO6_FUNCTION": FLAP,
+            "SERVO8_FUNCTION": FLAP,
+            "SERVO8_REVERSED": 1,
+            "SERVO6_MIN": 1100,
+            "MIXING_GAIN": 0.5,
+        }
+        acrobatic = {
+            "SERVO2_FUNCTION": ELEVON_LEFT,
+            "SERVO5_FUNCTION": ELEVON_RIGHT,
+            "SERVO6_FUNCTION": FLAPERON_LEFT,
+            "SERVO8_FUNCTION": FLAPERON_RIGHT,
+            "SERVO8_REVERSED": 0,
+            "SERVO6_MIN": 1200,
+            "MIXING_GAIN": 1.0,
+        }
+        self.start_subtest("The servo setup follows the profile")
+        self.wait_parameter_values(base)
+        self.set_rc(9, 1500)
+        self.wait_parameter_values(acrobatic)
+        self.set_rc(9, 1000)
+        self.wait_parameter_values(base)
+
+        self.takeoff(alt=150, mode='FBWA')
+
+        def roll(name):
+            self.change_mode('FBWA')
+            self.set_rc(3, 1700)
+            self.wait_level_flight(timeout=60)
+            self.delay_sim_time(5)
+            self.change_mode('MANUAL')
+            self.send_statustext("TEST %s start" % name)
+            self.set_rc(1, 1700)
+            self.delay_sim_time(1)
+            self.send_statustext("TEST %s end" % name)
+            self.set_rc(1, 1500)
+            self.change_mode('FBWA')
+
+        self.start_subtest("Roll on the ailerons alone")
+        roll("base")
+        self.start_subtest("Roll with the tail halves and flaps helping")
+        self.set_rc(9, 1500)
+        self.wait_parameter_values(acrobatic)
+        roll("acrobatic")
+        self.start_subtest("The aircraft flies on in each setup")
+        self.wait_level_flight(timeout=60)
+        self.delay_sim_time(10)
+        self.wait_level_flight(timeout=60)
+        self.set_rc(9, 1000)
+        self.wait_parameter_values(base)
+        self.delay_sim_time(10)
+        self.wait_level_flight(timeout=60)
+
+        self.fly_home_land_and_disarm()
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        section = None
+        rate = {}
+        flap_travel = {}
+        while True:
+            m = dfreader.recv_match(type=['IMU', 'RCOU', 'MSG'])
+            if m is None:
+                break
+            t = m.get_type()
+            if t == 'MSG':
+                if "TEST" in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST ")[1][:-6]
+                    rate[section] = []
+                    flap_travel[section] = []
+                elif "TEST" in m.Message and m.Message.endswith(" end"):
+                    section = None
+            elif section is not None:
+                if t == 'IMU':
+                    if m.I == 0:
+                        rate[section].append(abs(math.degrees(m.GyrX)))
+                else:
+                    flap_travel[section].append(m.C6)
+        for name in "base", "acrobatic":
+            if name not in rate or len(rate[name]) < 10 or len(flap_travel[name]) < 5:
+                raise NotAchievedException("No log data for %s" % name)
+            self.progress("%s: peak roll rate %.0f deg/s, flap output %u to %u" %
+                          (name, max(rate[name]), min(flap_travel[name]), max(flap_travel[name])))
+        if max(flap_travel["base"]) - min(flap_travel["base"]) > 5:
+            raise NotAchievedException("Flap moved with the roll stick in the base setup")
+        if max(flap_travel["acrobatic"]) < 1560:
+            raise NotAchievedException("Flaperon did not move with the roll stick")
+        if max(rate["acrobatic"]) < 1.4 * max(rate["base"]):
+            raise NotAchievedException("Tail halves and flaperons gave no extra roll rate")
 
     def FBWXAxialRoll(self):
         """Test FBWX holding the nose on its line in a fast roll"""
@@ -9745,6 +9907,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FBWXAllocation,
             self.FBWXF3AP23,
             self.FlightProfiles,
+            self.FlightProfilesServos,
         ]
 
     def tests1c(self):
