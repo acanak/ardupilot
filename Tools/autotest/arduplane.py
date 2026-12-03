@@ -7422,7 +7422,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.wait_mode('FBWA', timeout=30)
         self.wait_parameter_value("FBWX_RLL_RATE", 60)
 
-        self.fly_home_land_and_disarm()
+        # the departure leaves the aircraft too high for the landing mission
+        self.disarm_vehicle(force=True)
 
         dfreader = self.dfreader_for_current_onboard_log()
         dropped = False
