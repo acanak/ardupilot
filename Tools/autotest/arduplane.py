@@ -8,6 +8,8 @@ import copy
 import math
 import os
 import signal
+import subprocess
+import sys
 import time
 
 from pymavlink import quaternion
@@ -6861,6 +6863,329 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.context_pop()
         self.fly_home_land_and_disarm()
 
+    def have_jsbsim(self):
+        try:
+            import jsbsim  # noqa: F401
+        except ImportError:
+            return False
+        return True
+
+    def fly_jsbsim_f22(self, flight, options=[]):
+        '''run a flight on the JSBSim F-22 model and return the path of
+        its log'''
+        home = self.sitl_start_location()
+        bridge_dir = os.path.join(testdir, "../../libraries/SITL/examples/JSON/jsbsim_f22")
+        log = open(self.buildlogs_path("jsbsim_f22.txt"), "w")
+        bridge = subprocess.Popen([
+            sys.executable, os.path.join(bridge_dir, "f22.py"),
+            "--elevrev",
+            "--home-alt", str(home.alt),
+            "--heading", str(home.heading),
+            "--root", self.buildlogs_path("jsbsim_f22_root"),
+            "--log", self.buildlogs_path("jsbsim_f22_state.txt"),
+        ] + options, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            self.customise_SITL_commandline(
+                [],
+                model="JSON:127.0.0.1",
+                defaults_filepath=[
+                    self.defaults_filepath(),
+                    os.path.join(testdir, "models/plane-jsbsim-f22.parm"),
+                ],
+                wipe=True,
+            )
+            flight()
+            self.disarm_vehicle(force=True)
+            log_filepath = self.current_onboard_log_filepath()
+        finally:
+            # SITL has to be back on its own model before the F-22 goes
+            self.reset_SITL_commandline()
+            bridge.kill()
+            bridge.wait()
+        return log_filepath
+
+    def jsbsim_f22_takeoff(self, altitude=2000):
+        '''take off from the runway and level out in FBWA'''
+        self.wait_ready_to_arm(timeout=120)
+        self.arm_vehicle()
+        self.change_mode('FBWA')
+        self.set_rc(3, 2000)
+        self.wait_airspeed(100, 400, timeout=60)
+        self.set_rc(2, 1250)
+        self.wait_altitude(altitude - 300, 100000, relative=True, timeout=120)
+        self.set_rc(2, 1500)
+        self.set_rc(3, 1450)
+        self.delay_sim_time(15)
+
+    def JSBSimF22FBWX(self):
+        '''Test FBWX on the JSBSim F-22 model'''
+        if not self.have_jsbsim():
+            self.progress("The jsbsim python module is not installed, skipping")
+            return
+        FBWX = 27
+        g_max = 3.5
+        aoa_max = 15
+        roll_rate = 150
+        marks = {}
+
+        def mark(name):
+            marks[name] = self.get_sim_time()
+
+        def climb_rate():
+            return self.assert_receive_message('VFR_HUD').climb
+
+        def assert_climb_rate_held(want, accuracy, duration):
+            tstart = self.get_sim_time()
+            worst = 0
+            while self.get_sim_time_cached() - tstart < duration:
+                worst = max(worst, abs(climb_rate() - want))
+            self.progress("Climb rate %.1fm/s held to %.1fm/s" % (want, worst))
+            if worst > accuracy:
+                raise NotAchievedException("Climb rate moved %.1fm/s from %.1fm/s" % (worst, want))
+
+        def flight():
+            self.set_parameters({
+                "FBWX_AOA_PIN": 3,
+                "FBWX_SSA_PIN": 4,
+                "FBWX_G_MAX": g_max,
+                "FBWX_AOA_MAX": aoa_max,
+                "FBWX_RLL_RATE": roll_rate,
+                "LOG_FILE_RATEMAX": 0,
+            })
+            self.jsbsim_f22_takeoff()
+            self.change_mode(FBWX)
+
+            self.start_subtest("Flight path hold with neutral sticks")
+            self.delay_sim_time(3)
+            want_climb = climb_rate()
+            assert_climb_rate_held(want_climb, 2, 10)
+
+            self.start_subtest("Flight path hold in a banked turn")
+            self.set_rc(1, 1600)
+            self.wait_roll(50, accuracy=5, timeout=30)
+            self.set_rc(1, 1500)
+            self.delay_sim_time(3)
+            assert_climb_rate_held(want_climb, 5, 10)
+            self.set_rc(1, 1400)
+            self.wait_roll(0, accuracy=5, timeout=30)
+            self.set_rc(1, 1500)
+
+            self.start_subtest("Roll rate")
+            self.delay_sim_time(3)
+            mark("roll start")
+            self.set_rc(1, 2000)
+            self.delay_sim_time(2.4)
+            self.set_rc(1, 1500)
+            mark("roll end")
+            self.change_mode('FBWA')
+            self.set_rc(3, 1450)
+            self.wait_level_flight(timeout=60)
+            self.delay_sim_time(10)
+
+            self.start_subtest("Load factor limit")
+            self.change_mode(FBWX)
+            self.delay_sim_time(2)
+            mark("pull start")
+            self.set_rc(2, 1000)
+            self.delay_sim_time(3)
+            self.set_rc(2, 1500)
+            mark("pull end")
+            self.change_mode('FBWA')
+            self.wait_level_flight(timeout=60)
+            self.delay_sim_time(10)
+
+            self.start_subtest("Angle of attack limit")
+            self.change_mode(FBWX)
+            # the throttle is only raised for a pilot who has not
+            # closed it
+            self.set_rc(3, 1150)
+            self.delay_sim_time(2)
+            mark("slow start")
+            self.set_rc(2, 1000)
+            self.delay_sim_time(20)
+            self.set_rc(2, 1500)
+            mark("slow end")
+            self.set_rc(3, 1450)
+            self.change_mode('FBWA')
+            self.delay_sim_time(5)
+
+            marks["airspeed_min"] = self.get_parameter("AIRSPEED_MIN")
+
+        log_filepath = self.fly_jsbsim_f22(flight)
+        airspeed_min = marks["airspeed_min"]
+
+        def between(m, name):
+            # sim time and the time of the log are the same clock
+            t = m.TimeUS * 1.0e-6
+            return marks[name + " start"] <= t <= marks[name + " end"]
+
+        dfreader = self.dfreader_for_path(log_filepath)
+        peak_roll_rate = 0
+        peak_g = 0
+        pull_g = []
+        peak_aoa = 0
+        low_speed = 1000
+        speed = 1000
+        while True:
+            m = dfreader.recv_match(type=['FBWX', 'ARSP'])
+            if m is None:
+                break
+            if m.get_type() == 'ARSP':
+                speed = m.Airspeed
+                continue
+            if between(m, "roll"):
+                peak_roll_rate = max(peak_roll_rate, m.R)
+            if between(m, "pull"):
+                peak_g = max(peak_g, m.Nz)
+                if m.TimeUS * 1.0e-6 > marks["pull start"] + 1.5:
+                    pull_g.append(m.Nz)
+            if between(m, "slow"):
+                low_speed = min(low_speed, speed)
+                # the angle of attack is not limited below half of
+                # AIRSPEED_MIN, where it can not be controlled. A pull
+                # held into the vertical takes the aircraft there
+                if speed > 0.6 * airspeed_min:
+                    peak_aoa = max(peak_aoa, m.AoA)
+        if len(pull_g) == 0:
+            raise NotAchievedException("No FBWX messages logged in the pull")
+        held_g = sum(pull_g) / len(pull_g)
+        self.progress("Roll rate %.0f of %.0f deg/s" % (peak_roll_rate, roll_rate))
+        self.progress("Load factor peak %.2fg, held %.2fg of %.1fg" % (peak_g, held_g, g_max))
+        self.progress("Angle of attack peak %.1f of %.0f deg, lowest airspeed %.0fm/s" % (peak_aoa, aoa_max, low_speed))
+        if peak_roll_rate < 0.8 * roll_rate or peak_roll_rate > 1.2 * roll_rate:
+            raise NotAchievedException("Roll rate %.0f deg/s" % peak_roll_rate)
+        if peak_g > g_max + 0.5:
+            raise NotAchievedException("Load factor %.2fg above the limit" % peak_g)
+        if held_g < g_max - 0.5:
+            raise NotAchievedException("Load factor %.2fg in a full pull" % held_g)
+        if peak_aoa > aoa_max + 3:
+            raise NotAchievedException("Angle of attack %.1f deg above the limit" % peak_aoa)
+
+    def JSBSimF22Profiles(self):
+        '''Test a change of flight profile on the JSBSim F-22 model'''
+        if not self.have_jsbsim():
+            self.progress("The jsbsim python module is not installed, skipping")
+            return
+        FBWX = 27
+        PROFILE_SWITCH = 187
+        USE_SERVOS = 1 << 0
+        USE_TUNE = 1 << 1
+        USE_RATES = 1 << 2
+        USE_MIXER = 1 << 5
+
+        def flight():
+            self.set_parameters({
+                "PRF_ENABLE": 1,
+                "RC9_OPTION": PROFILE_SWITCH,
+                "SERVO5_FUNCTION": 19,
+                "SERVO5_REVERSED": 1,
+                "SERVO6_FUNCTION": 2,
+                "SERVO8_FUNCTION": 2,
+                "SERVO8_REVERSED": 1,
+                "FBWX_AOA_PIN": 3,
+                "FBWX_SSA_PIN": 4,
+                "FBWX_RLL_RATE": 90,
+                "LOG_FILE_RATEMAX": 0,
+            })
+            self.set_rc(9, 1000)
+            self.reboot_sitl()
+            tune = {}
+            for (name, base) in ("RLL", "RLL"), ("PIT", "PTCH"), ("YAW", "YAW"):
+                for gain in "P", "I", "D", "FF", "IMAX":
+                    tune["PRF1_%s_%s" % (name, gain)] = self.get_parameter("%s_RATE_%s" % (base, gain))
+            # the tail halves and flaperons double the roll power, so
+            # the roll gains of the profile are halved
+            for gain in "P", "I", "D", "FF":
+                tune["PRF1_RLL_%s" % gain] *= 0.5
+            self.set_parameters(tune)
+            self.set_parameters({
+                "PRF1_USE": USE_SERVOS | USE_TUNE | USE_RATES | USE_MIXER,
+                "PRF1_RLL_RATE": 180,
+                "PRF1_PIT_RATE": 120,
+                "PRF1_YAW_RATE": 60,
+                "PRF1_MIX_GAIN": 1.0,
+                "PRF1_S1_CH": 2,
+                "PRF1_S1_FUNCTION": 77,
+                "PRF1_S1_REVERSED": 1,
+                "PRF1_S1_TRIM": 1530,
+                "PRF1_S2_CH": 5,
+                "PRF1_S2_FUNCTION": 78,
+                "PRF1_S2_REVERSED": 1,
+                "PRF1_S2_TRIM": 1530,
+                "PRF1_S3_CH": 6,
+                "PRF1_S3_FUNCTION": 24,
+                "PRF1_S3_MIN": 1200,
+                "PRF1_S3_MAX": 1800,
+                "PRF1_S4_CH": 8,
+                "PRF1_S4_FUNCTION": 25,
+                "PRF1_S4_MIN": 1200,
+                "PRF1_S4_MAX": 1800,
+            })
+            self.jsbsim_f22_takeoff()
+
+            def settle():
+                self.set_rc_from_map({1: 1500, 2: 1500, 3: 1450})
+                self.change_mode('FBWA')
+                self.wait_level_flight(timeout=60)
+                self.delay_sim_time(10)
+                self.change_mode(FBWX)
+                self.delay_sim_time(3)
+
+            for blend_time in 0.5, 0:
+                self.set_parameter("PRF_BLEND_T", blend_time)
+                tag = "blend" if blend_time > 0 else "step"
+                self.start_subtest("Level flight in FBWX, %s" % tag)
+                settle()
+                for (pwm, direction) in (1500, "in"), (1000, "out"):
+                    self.delay_sim_time(2)
+                    self.send_statustext("TEST %s level %s start" % (tag, direction))
+                    self.set_rc(9, pwm)
+                    self.delay_sim_time(4)
+                    self.send_statustext("TEST %s level %s end" % (tag, direction))
+
+            self.start_subtest("Roll rate of each profile")
+            self.set_parameter("PRF_BLEND_T", 0.5)
+            for (pwm, name) in (1000, "base"), (1500, "profile"):
+                settle()
+                self.set_rc(9, pwm)
+                self.delay_sim_time(3)
+                self.send_statustext("TEST roll %s start" % name)
+                self.set_rc(1, 2000)
+                self.delay_sim_time(2)
+                self.set_rc(1, 1500)
+                self.send_statustext("TEST roll %s end" % name)
+            self.set_rc(9, 1000)
+            self.change_mode('FBWA')
+            self.delay_sim_time(5)
+
+        log_filepath = self.fly_jsbsim_f22(flight, options=["--surfaces"])
+
+        results = self.flight_profile_disturbances(log_filepath)
+        for direction in "in", "out":
+            r = results["blend level %s" % direction]
+            if r["g"] > 0.2 or r["roll"] > 3 or r["pitch"] > 3:
+                raise NotAchievedException("Profile change disturbed the aircraft, %s" % direction)
+
+        dfreader = self.dfreader_for_path(log_filepath)
+        section = None
+        rates = {}
+        while True:
+            m = dfreader.recv_match(type=['FBWX', 'MSG'])
+            if m is None:
+                break
+            if m.get_type() == 'MSG':
+                if "TEST roll " in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST roll ")[1][:-6]
+                    rates[section] = 0
+                elif m.Message.endswith(" end"):
+                    section = None
+            elif section is not None:
+                rates[section] = max(rates[section], m.R)
+        self.progress("Roll rate %.0f deg/s in the base setup, %.0f deg/s in the profile" %
+                      (rates["base"], rates["profile"]))
+        if abs(rates["base"] - 90) > 20 or abs(rates["profile"] - 180) > 36:
+            raise NotAchievedException("Roll rates %.0f and %.0f deg/s" % (rates["base"], rates["profile"]))
+
     def FlightProfiles(self):
         """Test flight profile selection and the rate and tune values of a profile"""
         FBWX = 27
@@ -7167,6 +7492,65 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if max(rate["acrobatic"]) < 1.4 * max(rate["base"]):
             raise NotAchievedException("Tail halves and flaperons gave no extra roll rate")
 
+    def flight_profile_disturbances(self, log_filepath=None):
+        '''how far the load factor and attitude moved in each section of
+        the log marked with TEST statustexts'''
+        if log_filepath is None:
+            log_filepath = self.current_onboard_log_filepath()
+        dfreader = self.dfreader_for_path(log_filepath)
+        section = None
+        history = []
+        results = {}
+        g = None
+        last_us = None
+        attitude = None
+        while True:
+            m = dfreader.recv_match(type=['IMU', 'ATT', 'MSG'])
+            if m is None:
+                break
+            t = m.get_type()
+            if t == 'MSG':
+                if "TEST" in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST ")[1][:-6]
+                    before = [h[1] for h in history if h[0] > m.TimeUS - 1000000]
+                    g0 = sum(before) / len(before)
+                    results[section] = {
+                        "g0": g0,
+                        "att0": attitude,
+                        "noise": max([abs(x - g0) for x in before]),
+                        "g": 0,
+                        "roll": 0,
+                        "pitch": 0,
+                    }
+                elif "TEST" in m.Message and m.Message.endswith(" end"):
+                    section = None
+            elif t == 'IMU':
+                if m.I != 0:
+                    continue
+                # the load factor, with the vibration filtered out
+                sample = -m.AccZ / 9.80665
+                if g is None:
+                    g = sample
+                else:
+                    alpha = min((m.TimeUS - last_us) * 1.0e-6 / 0.1, 1)
+                    g += (sample - g) * alpha
+                last_us = m.TimeUS
+                history.append((m.TimeUS, g))
+                history = history[-3000:]
+                if section is not None:
+                    results[section]["g"] = max(results[section]["g"], abs(g - results[section]["g0"]))
+            else:
+                attitude = (m.Roll, m.Pitch)
+                if section is not None:
+                    r = results[section]
+                    r["roll"] = max(r["roll"], abs(m.Roll - r["att0"][0]))
+                    r["pitch"] = max(r["pitch"], abs(m.Pitch - r["att0"][1]))
+        for name in sorted(results.keys()):
+            r = results[name]
+            self.progress("%s: load factor moved %.2f g (%.2f in the second before), roll %.1f pitch %.1f deg" %
+                          (name, r["g"], r["noise"], r["roll"], r["pitch"]))
+        return results
+
     def FlightProfilesBlend(self):
         """Test that a change of flight profile does not disturb the aircraft"""
         FBWX = 27
@@ -7270,58 +7654,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.delay_sim_time(5)
         self.disarm_vehicle(force=True)
 
-        dfreader = self.dfreader_for_current_onboard_log()
-        section = None
-        history = []
-        results = {}
-        g = None
-        last_us = None
-        attitude = None
-        while True:
-            m = dfreader.recv_match(type=['IMU', 'ATT', 'MSG'])
-            if m is None:
-                break
-            t = m.get_type()
-            if t == 'MSG':
-                if "TEST" in m.Message and m.Message.endswith(" start"):
-                    section = m.Message.split("TEST ")[1][:-6]
-                    before = [h[1] for h in history if h[0] > m.TimeUS - 1000000]
-                    g0 = sum(before) / len(before)
-                    results[section] = {
-                        "g0": g0,
-                        "att0": attitude,
-                        "noise": max([abs(x - g0) for x in before]),
-                        "g": 0,
-                        "roll": 0,
-                        "pitch": 0,
-                    }
-                elif "TEST" in m.Message and m.Message.endswith(" end"):
-                    section = None
-            elif t == 'IMU':
-                if m.I != 0:
-                    continue
-                # the load factor, with the vibration filtered out
-                sample = -m.AccZ / 9.80665
-                if g is None:
-                    g = sample
-                else:
-                    alpha = min((m.TimeUS - last_us) * 1.0e-6 / 0.1, 1)
-                    g += (sample - g) * alpha
-                last_us = m.TimeUS
-                history.append((m.TimeUS, g))
-                history = history[-3000:]
-                if section is not None:
-                    results[section]["g"] = max(results[section]["g"], abs(g - results[section]["g0"]))
-            else:
-                attitude = (m.Roll, m.Pitch)
-                if section is not None:
-                    r = results[section]
-                    r["roll"] = max(r["roll"], abs(m.Roll - r["att0"][0]))
-                    r["pitch"] = max(r["pitch"], abs(m.Pitch - r["att0"][1]))
-        for name in sorted(results.keys()):
-            r = results[name]
-            self.progress("%s: load factor moved %.2f g (%.2f in the second before), roll %.1f pitch %.1f deg" %
-                          (name, r["g"], r["noise"], r["roll"], r["pitch"]))
+        results = self.flight_profile_disturbances()
         for flight in "level-fbwa", "level-fbwx", "bank":
             for direction in "in", "out":
                 r = results["blend %s %s" % (flight, direction)]
@@ -10179,6 +10512,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FlightProfilesServos,
             self.FlightProfilesBlend,
             self.FlightProfilesSafety,
+            self.JSBSimF22FBWX,
+            self.JSBSimF22Profiles,
         ]
 
     def tests1c(self):
