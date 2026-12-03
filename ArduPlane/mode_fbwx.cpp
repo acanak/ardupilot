@@ -170,6 +170,56 @@ const AP_Param::GroupInfo ModeFBWX::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("KE_GAIN", 19, ModeFBWX, knife_edge_gain, 3),
 
+    // @Param: AOA_MAX
+    // @DisplayName: FBWX maximum angle of attack
+    // @Description: Angle of attack limit. The pitch rate demand is reduced as angle of attack approaches this limit, whatever the pitch stick position, and roll rate and sideslip demand are reduced close to it. Set this a few degrees below the stall angle of attack. The limits are only applied when an angle of attack sensor is fitted and healthy. Setting this at or below FBWX_AOA_MIN disables the angle of attack limits.
+    // @Units: deg
+    // @Range: -10 60
+    // @Increment: 0.5
+    // @User: Standard
+    AP_GROUPINFO("AOA_MAX", 20, ModeFBWX, aoa_max, 12),
+
+    // @Param: AOA_MIN
+    // @DisplayName: FBWX minimum angle of attack
+    // @Description: Negative angle of attack limit, for forward stick and inverted flight. Set this a few degrees above the negative stall angle of attack.
+    // @Units: deg
+    // @Range: -60 10
+    // @Increment: 0.5
+    // @User: Standard
+    AP_GROUPINFO("AOA_MIN", 21, ModeFBWX, aoa_min, -8),
+
+    // @Param: AOA_SHOW
+    // @DisplayName: FBWX show sub-mode angle of attack
+    // @Description: Angle of attack limit used in place of FBWX_AOA_MAX while the show sub-mode is selected with the FBWX_SHOW_CH channel, for high angle of attack manoeuvres. The departure recovery limits move with it.
+    // @Units: deg
+    // @Range: -10 90
+    // @Increment: 0.5
+    // @User: Standard
+    AP_GROUPINFO("AOA_SHOW", 22, ModeFBWX, aoa_show, 25),
+
+    // @Param: SHOW_CH
+    // @DisplayName: FBWX show sub-mode channel
+    // @Description: RC input channel which selects the show sub-mode when its PWM is above 1800. Zero disables the show sub-mode.
+    // @Range: 0 16
+    // @Increment: 1
+    // @User: Standard
+    AP_GROUPINFO("SHOW_CH", 23, ModeFBWX, show_channel, 0),
+
+    // @Param: AOA_P
+    // @DisplayName: FBWX angle of attack limit gain
+    // @Description: Pitch rate allowed per degree of angle of attack margin. With a larger value the pitch rate is reduced later and more sharply as angle of attack approaches a limit.
+    // @Range: 0.5 20
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("AOA_P", 24, ModeFBWX, aoa_p, 4),
+
+    // @Param: OPTIONS
+    // @DisplayName: FBWX options
+    // @Description: Protections which act outside the pitch, roll and yaw control laws. LowSpeedThrottle raises the throttle towards full as airspeed falls from 115% of AIRSPEED_MIN to AIRSPEED_MIN, unless the throttle stick is at idle. Overspeed reduces the throttle towards idle as airspeed rises from AIRSPEED_MAX to 110% of AIRSPEED_MAX and adds up to 1g of load factor towards the horizon. AHRSFailsafe changes to FBWA mode if the attitude estimate has been unhealthy for two seconds.
+    // @Bitmask: 0:LowSpeedThrottle,1:Overspeed,2:AHRSFailsafe
+    // @User: Standard
+    AP_GROUPINFO("OPTIONS", 25, ModeFBWX, options, 7),
+
     AP_GROUPEND
 };
 
@@ -243,31 +293,45 @@ bool ModeFBWX::_enter()
     nz.blend = 0;
     nz.accel_xy.zero();
 
+    nz.limited = 0;
+
     ssa.demand = 0;
     ssa.knife_edge = 0;
+    ssa.steep = false;
     roll_hold_rad = ahrs.get_roll_rad();
+
+    envelope.outside_ms = 0;
+    envelope.inside_ms = 0;
+    envelope.ahrs_healthy_ms = AP_HAL::millis();
+    envelope.departed = false;
+    envelope.air_data_fault = false;
 
     return true;
 }
 
 /*
   update the angle from the vane if there is one, otherwise from the
-  estimate. Returns false if the vane has disagreed with a valid
-  estimate for more than a second
+  estimate. A vane which has disagreed with a valid estimate for more
+  than a second is faulted and the estimate is used instead, until
+  the two agree again. Returns false while the vane is faulted
  */
 bool ModeFBWX::Vane::update(float estimate_deg, bool estimate_valid, float dt)
 {
     const uint32_t now_ms = AP_HAL::millis();
 
-    from_sensor = false;
+    bool fitted = false;
     if (pin.get() >= 0 && !is_zero(scale.get())) {
         if (source == nullptr) {
             source = hal.analogin->channel(pin.get());
         }
-        from_sensor = source != nullptr && source->set_pin(pin.get());
+        fitted = source != nullptr && source->set_pin(pin.get());
     }
-    if (!from_sensor) {
+    if (!fitted) {
+        from_sensor = false;
+        faulted = false;
+        agrees = true;
         angle_deg = estimate_deg;
+        sensor_deg = estimate_deg;
         last_agree_ms = now_ms;
         return true;
     }
@@ -275,12 +339,17 @@ bool ModeFBWX::Vane::update(float estimate_deg, bool estimate_valid, float dt)
     const float raw_deg = (source->voltage_average() - volts_zero.get()) * scale.get();
 
     // vanes are noisy, filter at 10Hz
-    angle_deg += (raw_deg - angle_deg) * calc_lowpass_alpha_dt(dt, 10);
+    sensor_deg += (raw_deg - sensor_deg) * calc_lowpass_alpha_dt(dt, 10);
 
-    if (!estimate_valid || fabsf(angle_deg - estimate_deg) < 15) {
+    agrees = !estimate_valid || fabsf(sensor_deg - estimate_deg) < 15;
+    if (agrees) {
         last_agree_ms = now_ms;
     }
-    return now_ms - last_agree_ms < 1000;
+    faulted = now_ms - last_agree_ms >= 1000;
+    from_sensor = !faulted;
+    angle_deg = faulted ? estimate_deg : sensor_deg;
+
+    return !faulted;
 }
 
 /*
@@ -303,8 +372,192 @@ void ModeFBWX::update_air_data()
     if (air_data.ssa.from_sensor) {
         flags |= uint16_t(Flag::SSA_SENSOR);
     }
-    if (!aoa_ok || !ssa_ok) {
+    const bool fault = !aoa_ok || !ssa_ok;
+    if (fault) {
         flags |= uint16_t(Flag::AIR_DATA_FAULT);
+    }
+    if (fault != envelope.air_data_fault) {
+        envelope.air_data_fault = fault;
+        if (fault) {
+            gcs().send_text(MAV_SEVERITY_WARNING, "FBWX: %s sensor fault, using estimate", aoa_ok ? "sideslip" : "AoA");
+        } else {
+            gcs().send_text(MAV_SEVERITY_INFO, "FBWX: air data sensors OK");
+        }
+    }
+}
+
+/*
+  true if the show sub-mode is selected
+ */
+bool ModeFBWX::show_selected() const
+{
+    const RC_Channel *chan = rc().channel(show_channel.get() - 1);
+    return show_channel.get() > 0 && chan != nullptr && chan->get_radio_in() > 1800;
+}
+
+/*
+  Angle of attack limits in degrees. There are none without a healthy
+  angle of attack sensor, the AHRS estimate is not accurate enough to
+  take pitch authority away from the pilot. A sensor which is far
+  from the estimate is not acted on, it takes a second to decide
+  that it has failed.
+ */
+bool ModeFBWX::aoa_limits(float &aoa_min_deg, float &aoa_max_deg) const
+{
+    float eas;
+    if (!air_data.aoa.from_sensor ||
+        !air_data.aoa.agrees ||
+        !ahrs.airspeed_EAS(eas) ||
+        eas < 0.5f * plane.aparm.airspeed_min) {
+        // a vane needs airflow
+        return false;
+    }
+    aoa_min_deg = aoa_min.get();
+    aoa_max_deg = show_selected() ? aoa_show.get() : aoa_max.get();
+    return aoa_max_deg > aoa_min_deg;
+}
+
+/*
+  Apply the envelope limits to the pitch rate demand in deg/s.
+
+  Load factor: the demand is kept below the pitch rate the load
+  factor law would ask for at the limit. This matters when the stick
+  is demanding pitch rate or pitch attitude is being held.
+
+  Angle of attack: the pitch rate allowed is in proportion to the
+  margin left, so angle of attack settles just short of the limit and
+  is pushed back if it is beyond it.
+ */
+float ModeFBWX::limit_pitch_rate(float rate_dps)
+{
+    const float demand_dps = rate_dps;
+
+    float eas;
+    if (ahrs.airspeed_EAS(eas) && eas > plane.aparm.airspeed_min) {
+        const float tas = MAX(eas * ahrs.get_EAS2TAS(), 1);
+        const float gravity_load = ahrs.cos_pitch() * ahrs.cos_roll();
+        const float n_max = MAX(g_max.get(), 1.5f);
+        const float n_min = MIN(g_min.get(), 0.5f);
+        const float upper_dps = degrees(GRAVITY_MSS / tas) * (n_max - gravity_load) + (n_max - nz.measured) * nz_p.get() + MAX(nz.integrator, 0);
+        const float lower_dps = degrees(GRAVITY_MSS / tas) * (n_min - gravity_load) + (n_min - nz.measured) * nz_p.get() + MIN(nz.integrator, 0);
+        if (rate_dps > upper_dps || rate_dps < lower_dps) {
+            flags |= uint16_t(Flag::G_LIMIT);
+            rate_dps = constrain_float(rate_dps, lower_dps, upper_dps);
+        }
+    }
+
+    float aoa_min_deg, aoa_max_deg;
+    if (aoa_limits(aoa_min_deg, aoa_max_deg)) {
+        const float aoa_deg = get_aoa_deg();
+        const float gain = MAX(aoa_p.get(), 0.5f);
+        const float upper_dps = (aoa_max_deg - aoa_deg) * gain;
+        const float lower_dps = (aoa_min_deg - aoa_deg) * gain;
+        if (rate_dps > upper_dps || rate_dps < lower_dps) {
+            flags |= uint16_t(Flag::AOA_LIMIT);
+            rate_dps = constrain_float(rate_dps, lower_dps, upper_dps);
+        }
+    }
+
+    // stop the load factor integrator winding up against the limit
+    nz.limited = 0;
+    if (rate_dps < demand_dps) {
+        nz.limited = 1;
+    } else if (rate_dps > demand_dps) {
+        nz.limited = -1;
+    }
+
+    return rate_dps;
+}
+
+/*
+  Scale on roll rate and sideslip demand. Rolling or sideslipping
+  close to the stall is how a departure starts, so authority is
+  reduced over the last 5 degrees of angle of attack margin
+ */
+float ModeFBWX::lateral_authority() const
+{
+    float aoa_min_deg, aoa_max_deg;
+    if (!aoa_limits(aoa_min_deg, aoa_max_deg)) {
+        return 1;
+    }
+    const float aoa_deg = get_aoa_deg();
+    const float margin_deg = MIN(aoa_max_deg - aoa_deg, aoa_deg - aoa_min_deg);
+    return constrain_float(0.3f + 0.7f * margin_deg / 5, 0.3f, 1);
+}
+
+/*
+  Detect a departure from controlled flight, which is angle of attack
+  well beyond its limits or sideslip well beyond the largest that can
+  be demanded, for 0.3 seconds. It is over when both have been back
+  inside for a second.
+ */
+void ModeFBWX::update_departure()
+{
+    const uint32_t now_ms = AP_HAL::millis();
+    const float margin_deg = 10;
+
+    bool outside = false;
+    float aoa_min_deg, aoa_max_deg;
+    if (aoa_limits(aoa_min_deg, aoa_max_deg)) {
+        const float aoa_deg = get_aoa_deg();
+        outside = aoa_deg > aoa_max_deg + margin_deg || aoa_deg < aoa_min_deg - margin_deg;
+        float eas;
+        if (air_data.ssa.from_sensor && air_data.ssa.agrees && ahrs.airspeed_EAS(eas) && eas > 0.5f * plane.aparm.airspeed_min) {
+            outside |= fabsf(get_ssa_deg()) > MAX(ssa_max.get(), 0) + 2 * margin_deg;
+        }
+    }
+
+    if (!outside) {
+        envelope.outside_ms = 0;
+        if (envelope.departed && now_ms - envelope.inside_ms > 1000) {
+            envelope.departed = false;
+            gcs().send_text(MAV_SEVERITY_INFO, "FBWX: recovered");
+        }
+    } else {
+        envelope.inside_ms = now_ms;
+        if (envelope.outside_ms == 0) {
+            envelope.outside_ms = now_ms;
+        }
+        if (!envelope.departed && now_ms - envelope.outside_ms > 300) {
+            envelope.departed = true;
+            gcs().send_text(MAV_SEVERITY_WARNING, "FBWX: departure, recovering");
+        }
+    }
+    if (envelope.departed) {
+        flags |= uint16_t(Flag::DEPARTURE);
+    }
+}
+
+/*
+  Pilot throttle with the airspeed protections. The throttle is
+  raised when airspeed is low, unless the stick is at idle which is
+  taken to mean the pilot wants no thrust, as when landing. It is
+  reduced when airspeed is high.
+ */
+void ModeFBWX::output_throttle()
+{
+    output_pilot_throttle();
+
+    float eas;
+    if (!plane.is_flying() || !ahrs.airspeed_EAS(eas)) {
+        return;
+    }
+    const float throttle = SRV_Channels::get_output_scaled(SRV_Channel::k_throttle);
+    float limited = throttle;
+
+    const float speed_min = plane.aparm.airspeed_min;
+    if (option_is_set(Option::LOW_SPEED_THROTTLE) && is_positive(speed_min) && is_positive(plane.get_throttle_input())) {
+        const float floor = 100 * constrain_float((1.15f * speed_min - eas) / (0.15f * speed_min), 0, 1);
+        limited = MAX(limited, floor);
+    }
+    const float speed_max = plane.aparm.airspeed_max;
+    if (option_is_set(Option::OVERSPEED) && is_positive(speed_max)) {
+        const float ceiling = 100 * constrain_float((1.1f * speed_max - eas) / (0.1f * speed_max), 0, 1);
+        limited = MIN(limited, MAX(ceiling, MIN(throttle, 0)));
+    }
+    if (!is_equal(limited, throttle)) {
+        flags |= uint16_t(Flag::SPEED_PROTECTION);
+        SRV_Channels::set_output_scaled(SRV_Channel::k_throttle, limited);
     }
 }
 
@@ -396,6 +649,14 @@ float ModeFBWX::pitch_law(float stick, bool &hold_attitude)
     } else {
         n_dem += stick * (1 - n_min);
     }
+    // above the maximum airspeed add load factor towards the horizon
+    // to bring the nose up, the full amount at 110% of the maximum
+    const float speed_max = plane.aparm.airspeed_max;
+    if (option_is_set(Option::OVERSPEED) && is_positive(speed_max) && eas > speed_max) {
+        const float bias = constrain_float((eas - speed_max) / (0.1f * speed_max), 0, 1);
+        n_dem += is_negative(ahrs.cos_roll()) ? -bias : bias;
+        flags |= uint16_t(Flag::SPEED_PROTECTION);
+    }
     if (n_dem >= n_max || n_dem <= n_min) {
         flags |= uint16_t(Flag::G_LIMIT);
     }
@@ -415,7 +676,9 @@ float ModeFBWX::pitch_law(float stick, bool &hold_attitude)
     const float elevator = SRV_Channels::get_output_scaled(SRV_Channel::k_elevator);
     const bool saturated_pos = elevator >= SERVO_MAX;
     const bool saturated_neg = elevator <= -SERVO_MAX;
-    if (!(saturated_pos && is_positive(error)) && !(saturated_neg && is_negative(error))) {
+    const bool limited_pos = saturated_pos || nz.limited > 0;
+    const bool limited_neg = saturated_neg || nz.limited < 0;
+    if (!(limited_pos && is_positive(error)) && !(limited_neg && is_negative(error))) {
         nz.integrator += error * nz_i.get() * dt;
     }
     const float imax_dps = 0.5 * pitch_rate_max.get();
@@ -433,6 +696,15 @@ void ModeFBWX::update()
     // and pitch targets for the GCS and logs
     plane.nav_roll_cd = degrees(target_q.get_euler_roll()) * 100;
     plane.nav_pitch_cd = degrees(target_q.get_euler_pitch()) * 100;
+
+    // the control laws are no use without attitude
+    const uint32_t now_ms = AP_HAL::millis();
+    if (ahrs.healthy() || !option_is_set(Option::AHRS_FAILSAFE)) {
+        envelope.ahrs_healthy_ms = now_ms;
+    } else if (now_ms - envelope.ahrs_healthy_ms > 2000) {
+        gcs().send_text(MAV_SEVERITY_WARNING, "FBWX: AHRS unhealthy");
+        plane.set_mode(plane.mode_fbwa, ModeReason::EKF_FAILSAFE);
+    }
 }
 
 /*
@@ -527,7 +799,7 @@ float ModeFBWX::yaw_law(float stick, float stab_roll_rate_dps, bool &hold_attitu
 
     // right rudder puts the nose to the right of the airflow, which
     // is negative sideslip
-    const float limit = ssa_max.get();
+    const float limit = ssa_max.get() * lateral_authority();
     ssa.demand = constrain_float(-stick * limit + knife_edge_sideslip(plane.G_Dt), -limit, limit);
 
     // yaw rate which keeps sideslip constant. This comes from the
@@ -547,8 +819,6 @@ float ModeFBWX::yaw_law(float stick, float stab_roll_rate_dps, bool &hold_attitu
 
 void ModeFBWX::run()
 {
-    output_pilot_throttle();
-
     const bool use_yaw_rate = yaw_rate_control();
 
     // maximum rates for each body axis, deg/s
@@ -560,11 +830,23 @@ void ModeFBWX::run()
 
     flags = 0;
     update_air_data();
+    update_departure();
+    output_throttle();
+    if (show_selected()) {
+        flags |= uint16_t(Flag::SHOW);
+    }
 
     // the roll stick demands roll rate about the velocity vector,
     // which keeps sideslip from building up when rolling at angle of
     // attack. The yaw law provides the yaw rate that goes with it
-    const float stab_roll_rate_dps = float(plane.roll_in_expo(true) / SERVO_MAX) * rate_max_dps.x;
+    float stab_roll_rate_dps = float(plane.roll_in_expo(true) / SERVO_MAX) * rate_max_dps.x * lateral_authority();
+    float rudder_stick = plane.rudder_in_expo(true) / SERVO_MAX;
+    if (envelope.departed) {
+        // no roll or rudder from the pilot until angle of attack and
+        // sideslip are back, the pitch limits bring the nose down
+        stab_roll_rate_dps = 0;
+        rudder_stick = 0;
+    }
 
     // demanded body rates, deg/s
     bool hold_pitch;
@@ -573,18 +855,24 @@ void ModeFBWX::run()
     law_rate_dps.x = stab_roll_rate_dps * cosf(radians(get_aoa_deg()));
     law_rate_dps.y = pitch_law(plane.pitch_in_expo(true) / SERVO_MAX, hold_pitch);
     if (use_yaw_rate) {
-        law_rate_dps.z = yaw_law(plane.rudder_in_expo(true) / SERVO_MAX, stab_roll_rate_dps, hold_yaw);
+        law_rate_dps.z = yaw_law(rudder_stick, stab_roll_rate_dps, hold_yaw);
+    }
+    if (envelope.departed) {
+        // stop the rotation in roll and yaw rather than chase sideslip or an attitude
+        law_rate_dps.z = 0;
+        hold_yaw = false;
     }
 
     // attitude is held on an axis when its control law allows it and
     // there is no demand
     const bool hold[3] {
-        is_zero(law_rate_dps.x),
+        is_zero(law_rate_dps.x) && !envelope.departed,
         hold_pitch && is_zero(law_rate_dps.y),
         hold_yaw && is_zero(law_rate_dps.z)
     };
 
-    const Vector3f rate_dem_dps = attitude_hold_rates(law_rate_dps, rate_max_dps, hold);
+    Vector3f rate_dem_dps = attitude_hold_rates(law_rate_dps, rate_max_dps, hold);
+    rate_dem_dps.y = limit_pitch_rate(rate_dem_dps.y);
 
     const float speed_scaler = plane.get_speed_scaler();
 

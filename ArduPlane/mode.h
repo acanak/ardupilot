@@ -294,6 +294,17 @@ public:
         AIR_DATA_FAULT   = (1U << 8),   // An air data sensor disagrees with the AHRS estimate
         SSA_COMMAND      = (1U << 9),   // Rudder stick is demanding sideslip
         KNIFE_EDGE       = (1U << 10),  // Sideslip is being demanded to hold the flight path
+        AOA_LIMIT        = (1U << 11),  // Pitch rate is limited to keep angle of attack within limits
+        SPEED_PROTECTION = (1U << 12),  // Throttle or load factor changed to keep airspeed within limits
+        DEPARTURE        = (1U << 13),  // Departure from controlled flight, recovering
+        SHOW             = (1U << 14),  // Show sub-mode, relaxed angle of attack limit
+    };
+
+    // FBWX_OPTIONS bits
+    enum class Option : uint16_t {
+        LOW_SPEED_THROTTLE = (1U << 0), // raise the throttle when airspeed is low
+        OVERSPEED          = (1U << 1), // reduce the throttle and raise the nose when airspeed is high
+        AHRS_FAILSAFE      = (1U << 2), // change to FBWA if the attitude estimate is unhealthy
     };
 
     // angle of attack and sideslip in degrees, from the sensors if
@@ -331,6 +342,26 @@ private:
     // sideslip demand which holds the flight path when the wing cannot
     float knife_edge_sideslip(float dt);
 
+    bool option_is_set(Option option) const { return (options.get() & uint16_t(option)) != 0; }
+
+    // true if the show sub-mode is selected
+    bool show_selected() const;
+
+    // angle of attack limits in degrees, false if there are none
+    bool aoa_limits(float &aoa_min_deg, float &aoa_max_deg) const;
+
+    // apply the load factor and angle of attack limits to a pitch rate demand
+    float limit_pitch_rate(float rate_dps);
+
+    // 0 to 1 scale on roll rate and sideslip demand, reducing near the angle of attack limits
+    float lateral_authority() const;
+
+    // detect a departure from controlled flight
+    void update_departure();
+
+    // pilot throttle with the airspeed protections applied
+    void output_throttle();
+
 #if HAL_LOGGING_ENABLED
     void write_log(const Vector3f &rate_dem_dps);
     uint32_t last_log_ms;
@@ -349,6 +380,12 @@ private:
     AP_Float ssa_max;
     AP_Float ssa_p;
     AP_Float knife_edge_gain;
+    AP_Float aoa_max;
+    AP_Float aoa_min;
+    AP_Float aoa_show;
+    AP_Float aoa_p;
+    AP_Int8 show_channel;
+    AP_Int16 options;
 
     // an analog vane measuring an airflow angle
     struct Vane {
@@ -357,8 +394,11 @@ private:
         AP_Float scale;
         AP_HAL::AnalogSource *source;
         float angle_deg;
+        float sensor_deg;
         uint32_t last_agree_ms;
         bool from_sensor;
+        bool faulted;
+        bool agrees;    // false while the vane is far from a valid estimate
 
         // update angle_deg from the vane, or from the estimate if
         // there is no vane. Returns false if the vane disagrees with
@@ -378,7 +418,17 @@ private:
         float demand;       // demanded load factor
         float integrator;   // deg/s
         float blend;        // 0 for pitch rate demand, 1 for load factor demand
+        int8_t limited;     // sign of the pitch rate demand removed by the envelope limits
     } nz;
+
+    // envelope protection state
+    struct {
+        uint32_t outside_ms;        // time angle of attack or sideslip went far outside limits
+        uint32_t inside_ms;         // last time they were far outside limits
+        uint32_t ahrs_healthy_ms;   // last time the attitude estimate was healthy
+        bool departed;
+        bool air_data_fault;
+    } envelope;
 
     // control axes which have a surface assigned
     struct {
