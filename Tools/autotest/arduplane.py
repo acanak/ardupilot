@@ -6861,6 +6861,150 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.context_pop()
         self.fly_home_land_and_disarm()
 
+    def FlightProfiles(self):
+        """Test flight profile selection and the rate and tune values of a profile"""
+        FBWX = 27
+        PROFILE_SWITCH = 187
+        USE_TUNE = 1 << 1
+        USE_RATES = 1 << 2
+        self.set_parameters({
+            "PRF_ENABLE": 1,
+            "FBWX_RLL_RATE": 100,
+        })
+        self.reboot_sitl()
+        base_p = self.get_parameter("RLL_RATE_P")
+        tune = {}
+        for (name, base) in ("RLL", "RLL"), ("PIT", "PTCH"), ("YAW", "YAW"):
+            for gain in "P", "I", "D", "FF", "IMAX":
+                tune["PRF2_%s_%s" % (name, gain)] = self.get_parameter("%s_RATE_%s" % (base, gain))
+        tune["PRF2_RLL_P"] = base_p * 0.5
+        self.set_parameters(tune)
+        self.set_parameters({
+            "PRF1_USE": USE_RATES,
+            "PRF1_RLL_RATE": 60,
+            "PRF2_USE": USE_RATES | USE_TUNE,
+            "PRF2_RLL_RATE": 150,
+            "PRF_MODE4": 2,
+            "PRF_MODE6": 1,
+        })
+
+        base_acro = self.get_parameter("ACRO_ROLL_RATE")
+
+        def wait_roll_rate(value):
+            # 100 is the base value of FBWX, ACRO has its own
+            self.wait_parameter_values({
+                "FBWX_RLL_RATE": value,
+                "ACRO_ROLL_RATE": base_acro if value == 100 else value,
+            })
+
+        self.start_subtest("Flight mode switch selects the profile")
+        self.assert_parameter_value("FBWX_RLL_RATE", 100)
+        self.set_rc(8, 1550)
+        self.wait_mode('FBWA')
+        wait_roll_rate(150)
+        self.assert_parameter_value("RLL_RATE_P", base_p * 0.5, epsilon=0.0001)
+        self.start_subtest("A switch position without a profile changes nothing")
+        self.set_rc(8, 1700)
+        self.wait_mode('STABILIZE')
+        self.delay_sim_time(1)
+        wait_roll_rate(150)
+        self.set_rc(8, 1900)
+        self.wait_mode('MANUAL')
+        wait_roll_rate(60)
+        self.assert_parameter_value("RLL_RATE_P", base_p, epsilon=0.0001)
+
+        self.start_subtest("The profile switch takes priority")
+        self.set_parameter("RC9_OPTION", PROFILE_SWITCH)
+        self.set_rc(9, 1500)
+        self.reboot_sitl()
+        wait_roll_rate(150)
+        self.set_rc(8, 1900)
+        self.wait_mode('MANUAL')
+        self.delay_sim_time(1)
+        wait_roll_rate(150)
+        self.set_rc(9, 1000)
+        wait_roll_rate(60)
+        self.start_subtest("Profile 3 takes nothing over and uses the base values")
+        self.set_rc(9, 2000)
+        wait_roll_rate(100)
+
+        self.start_subtest("A value set while a profile is active is the new base value")
+        self.set_rc(9, 1000)
+        wait_roll_rate(60)
+        self.send_set_parameter_direct("FBWX_RLL_RATE", 110)
+        self.delay_sim_time(1)
+        self.assert_parameter_value("FBWX_RLL_RATE", 60)
+        self.set_rc(9, 2000)
+        self.wait_parameter_value("FBWX_RLL_RATE", 110)
+        self.assert_parameter_value("ACRO_ROLL_RATE", base_acro)
+        self.set_parameter("FBWX_RLL_RATE", 100)
+
+        self.set_rc(8, 1550)
+        self.set_rc(9, 1000)
+        self.takeoff(alt=150, mode='FBWA')
+
+        def peak_roll_rate(name):
+            self.change_mode('FBWA')
+            self.set_rc(3, 1700)
+            self.wait_level_flight(timeout=60)
+            self.change_mode(FBWX)
+            self.delay_sim_time(2)
+            self.set_rc(1, 2000)
+            peak = 0
+            tstart = self.get_sim_time()
+            while self.get_sim_time_cached() - tstart < 2:
+                m = self.assert_receive_message('ATTITUDE')
+                peak = max(peak, math.degrees(m.rollspeed))
+            self.set_rc(1, 1500)
+            self.change_mode('FBWA')
+            self.progress("%s: peak roll rate %.0f deg/s" % (name, peak))
+            return peak
+
+        self.start_subtest("Each profile flies its own roll rate")
+        slow = peak_roll_rate("profile 1")
+        if slow < 40 or slow > 80:
+            raise NotAchievedException("Profile 1 rolled at %.0f deg/s, want 60" % slow)
+        self.set_rc(9, 1500)
+        wait_roll_rate(150)
+        fast = peak_roll_rate("profile 2")
+        if fast < 115 or fast > 185:
+            raise NotAchievedException("Profile 2 rolled at %.0f deg/s, want 150" % fast)
+
+        self.start_subtest("In flight the values move over the blend time")
+        self.set_parameter("PRF_BLEND_T", 6)
+        self.wait_level_flight(timeout=60)
+        self.set_rc(9, 1000)
+        self.delay_sim_time(2)
+        part = self.get_parameter("FBWX_RLL_RATE")
+        if part <= 65 or part >= 145:
+            raise NotAchievedException("Roll rate %.0f part way through the blend" % part)
+        wait_roll_rate(60)
+        self.set_parameter("PRF_BLEND_T", 0.5)
+
+        self.start_subtest("Automatic modes and autotune use their own profile")
+        self.change_mode('RTL')
+        wait_roll_rate(100)
+        self.set_parameter("PRF_AUTO", 2)
+        wait_roll_rate(150)
+        self.change_mode('AUTOTUNE')
+        wait_roll_rate(100)
+        self.change_mode('FBWA')
+        wait_roll_rate(60)
+
+        self.fly_home_land_and_disarm()
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        changes = []
+        while True:
+            m = dfreader.recv_match(type='PRF')
+            if m is None:
+                break
+            changes.append((m.From, m.To, m.Rsn))
+        self.progress("Profile changes logged: %s" % str(changes))
+        for want in (1, 2, 1), (2, 1, 1), (1, 0, 3), (0, 2, 3), (2, 0, 4), (0, 1, 1):
+            if want not in changes:
+                raise NotAchievedException("Profile change %s not logged" % str(want))
+
     def FBWXAxialRoll(self):
         """Test FBWX holding the nose on its line in a fast roll"""
         FBWX = 27
@@ -9600,6 +9744,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FBWXThrustVectorPair,
             self.FBWXAllocation,
             self.FBWXF3AP23,
+            self.FlightProfiles,
         ]
 
     def tests1c(self):
