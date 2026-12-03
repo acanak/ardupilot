@@ -7,9 +7,50 @@
 #include <AP_Param/AP_Param.h>
 #include <RC_Channel/RC_Channel.h>
 
+#include <SRV_Channel/SRV_Channel.h>
+
 #ifndef AP_PLANE_PROFILES_NUM
 #define AP_PLANE_PROFILES_NUM 3
 #endif
+
+// servo outputs a profile can set up in its own way
+#define AP_PLANE_PROFILE_SERVOS 8
+
+/*
+  one servo output of a profile, replacing the SERVOn parameters of
+  that output
+ */
+class PlaneProfileServo {
+public:
+    PlaneProfileServo();
+
+    CLASS_NO_COPY(PlaneProfileServo);
+
+    static const struct AP_Param::GroupInfo var_info[];
+
+    // the SERVOn parameters a profile replaces
+    enum class Field : uint8_t {
+        FUNCTION,
+        MIN,
+        MAX,
+        TRIM,
+        REVERSED,
+        NUM_FIELDS
+    };
+
+    // output number from 1, zero for a slot which is not used
+    uint8_t channel() const { return MAX(chan.get(), 0); }
+
+    float value(Field field) const;
+
+private:
+    AP_Int8 chan;
+    AP_Int16 function;
+    AP_Int16 servo_min;
+    AP_Int16 servo_max;
+    AP_Int16 servo_trim;
+    AP_Int8 reversed;
+};
 
 /*
   one flight profile: a set of values which replace the base
@@ -25,6 +66,7 @@ public:
 
     // groups of values a profile can take over, PRFn_USE bitmask
     enum class Use : uint16_t {
+        SERVOS     = (1U << 0),
         TUNE       = (1U << 1),
         RATES      = (1U << 2),
         LIMITS     = (1U << 3),
@@ -51,8 +93,14 @@ public:
 
     float value(Item item) const { return values[uint8_t(item)].get(); }
 
+    // the slot which sets up an output, nullptr if this profile leaves it alone
+    const PlaneProfileServo *servo_for(uint8_t channel) const;
+
+    const PlaneProfileServo &get_servo(uint8_t slot) const { return servo[slot]; }
+
 private:
     AP_Int16 use;
+    PlaneProfileServo servo[AP_PLANE_PROFILE_SERVOS];
     AP_Float values[uint8_t(Item::NUM_ITEMS)];
 };
 
@@ -87,6 +135,12 @@ public:
     // true while the values move from one profile to the next
     bool blending() const { return blend_progress < 1; }
 
+    // true if the profile in use has changed the setup of a servo output
+    bool servos_changed() const { return servos_applied; }
+
+    // check every profile which is set up, for the arming checks
+    bool pre_arm_check(char *failure, uint8_t failure_len) const;
+
     enum class Reason : uint8_t {
         STARTUP = 0,
         SWITCH  = 1,
@@ -120,6 +174,16 @@ private:
     };
     TargetState *state;
 
+    struct ServoState {
+        AP_Param *param[uint8_t(PlaneProfileServo::Field::NUM_FIELDS)];
+        enum ap_var_type type[uint8_t(PlaneProfileServo::Field::NUM_FIELDS)];
+        float base[uint8_t(PlaneProfileServo::Field::NUM_FIELDS)];
+        float applied[uint8_t(PlaneProfileServo::Field::NUM_FIELDS)];
+    };
+    ServoState *servo_state;
+    bool servos_applied;
+    int8_t rejected = -1;
+
     uint8_t current;
     float blend_progress = 1;
     uint32_t blend_start_ms;
@@ -131,7 +195,9 @@ private:
     bool valid(int8_t number) const { return number >= 0 && number <= AP_PLANE_PROFILES_NUM; }
     float goal(uint8_t target) const;
     void start_blend(uint8_t number, Reason reason);
-    void write_log(uint8_t from, uint8_t to, Reason reason) const;
+    void write_log(uint8_t from, uint8_t to, Reason reason, bool accepted) const;
+    void update_servos();
+    const char *check(uint8_t number) const;
 };
 
 #endif  // AP_PLANE_PROFILES_ENABLED

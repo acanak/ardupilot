@@ -75,6 +75,14 @@ bool AP_Arming_Plane::pre_arm_checks(bool display_failure)
     ret &= AP_Arming::airspeed_checks(display_failure);
 #endif
 
+#if AP_PLANE_PROFILES_ENABLED
+    char profile_failure[40];
+    if (!plane.profiles.pre_arm_check(profile_failure, sizeof(profile_failure))) {
+        check_failed(display_failure, "%s", profile_failure);
+        ret = false;
+    }
+#endif
+
     if (plane.aparm.roll_limit < 3) {
         check_failed(display_failure, "ROLL_LIMIT_DEG too small (%.1f)", plane.aparm.roll_limit.get());
         ret = false;

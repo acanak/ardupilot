@@ -9,6 +9,80 @@
   comes back when the profile is left.
  */
 
+const AP_Param::GroupInfo PlaneProfileServo::var_info[] = {
+
+    // @Param: CH
+    // @DisplayName: Profile servo output
+    // @Description: Servo output this slot sets up while the profile is active, zero for a slot which is not used. The other values of the slot replace the SERVOn parameters of that output.
+    // @Range: 0 32
+    // @User: Standard
+    AP_GROUPINFO("CH", 1, PlaneProfileServo, chan, 0),
+
+    // @Param: FUNCTION
+    // @DisplayName: Profile servo function
+    // @Description: Replaces SERVOn_FUNCTION. Only control surface functions can be used.
+    // @Values: 0:Disabled,2:Flap,3:AutoFlap,4:Aileron,16:DiffSpoilerLeft1,17:DiffSpoilerRight1,19:Elevator,21:Rudder,24:FlaperonLeft,25:FlaperonRight,77:ElevonLeft,78:ElevonRight,79:VTailLeft,80:VTailRight,86:DiffSpoilerLeft2,87:DiffSpoilerRight2,110:Airbrakes
+    // @User: Standard
+    AP_GROUPINFO("FUNCTION", 2, PlaneProfileServo, function, 0),
+
+    // @Param: MIN
+    // @DisplayName: Profile servo minimum
+    // @Description: Replaces SERVOn_MIN
+    // @Units: PWM
+    // @Range: 800 2200
+    // @User: Standard
+    AP_GROUPINFO("MIN", 3, PlaneProfileServo, servo_min, 1100),
+
+    // @Param: MAX
+    // @DisplayName: Profile servo maximum
+    // @Description: Replaces SERVOn_MAX
+    // @Units: PWM
+    // @Range: 800 2200
+    // @User: Standard
+    AP_GROUPINFO("MAX", 4, PlaneProfileServo, servo_max, 1900),
+
+    // @Param: TRIM
+    // @DisplayName: Profile servo trim
+    // @Description: Replaces SERVOn_TRIM
+    // @Units: PWM
+    // @Range: 800 2200
+    // @User: Standard
+    AP_GROUPINFO("TRIM", 5, PlaneProfileServo, servo_trim, 1500),
+
+    // @Param: REVERSED
+    // @DisplayName: Profile servo reverse
+    // @Description: Replaces SERVOn_REVERSED
+    // @Values: 0:Normal,1:Reversed
+    // @User: Standard
+    AP_GROUPINFO("REVERSED", 6, PlaneProfileServo, reversed, 0),
+
+    AP_GROUPEND
+};
+
+PlaneProfileServo::PlaneProfileServo()
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+float PlaneProfileServo::value(Field field) const
+{
+    switch (field) {
+    case Field::FUNCTION:
+        return function.get();
+    case Field::MIN:
+        return servo_min.get();
+    case Field::MAX:
+        return servo_max.get();
+    case Field::TRIM:
+        return servo_trim.get();
+    case Field::REVERSED:
+        return reversed.get();
+    case Field::NUM_FIELDS:
+        break;
+    }
+    return 0;
+}
+
 #define PROFILE_VALUE(item) values[uint8_t(PlaneProfile::Item::item)]
 
 const AP_Param::GroupInfo PlaneProfile::var_info[] = {
@@ -16,7 +90,7 @@ const AP_Param::GroupInfo PlaneProfile::var_info[] = {
     // @Param: USE
     // @DisplayName: Profile contents
     // @Description: The groups of values this profile takes over. A group which is not set uses the base parameters.
-    // @Bitmask: 1:Rate controller tuning,2:Rates and expo,3:FBWX limits and options,4:FBWX gains,5:Mixer,6:Thrust vectoring
+    // @Bitmask: 0:Servo outputs,1:Rate controller tuning,2:Rates and expo,3:FBWX limits and options,4:FBWX gains,5:Mixer,6:Thrust vectoring
     // @User: Standard
     AP_GROUPINFO("USE", 1, PlaneProfile, use, 0),
 
@@ -97,12 +171,57 @@ const AP_Param::GroupInfo PlaneProfile::var_info[] = {
     AP_GROUPINFO("TVC_GAIN", 38, PlaneProfile, PROFILE_VALUE(TVC_GAIN), 0),
     AP_GROUPINFO("TVC_SPD", 39, PlaneProfile, PROFILE_VALUE(TVC_SPD), 0),
 
+    // @Group: S1_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[0], "S1_", 40, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S2_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[1], "S2_", 41, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S3_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[2], "S3_", 42, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S4_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[3], "S4_", 43, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S5_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[4], "S5_", 44, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S6_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[5], "S6_", 45, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S7_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[6], "S7_", 46, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S8_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[7], "S8_", 47, PlaneProfile, PlaneProfileServo),
+
     AP_GROUPEND
 };
 
 PlaneProfile::PlaneProfile()
 {
     AP_Param::setup_object_defaults(this, var_info);
+}
+
+const PlaneProfileServo *PlaneProfile::servo_for(uint8_t channel) const
+{
+    if (!uses(Use::SERVOS)) {
+        return nullptr;
+    }
+    for (const auto &s : servo) {
+        if (s.channel() == channel + 1U) {
+            return &s;
+        }
+    }
+    return nullptr;
 }
 
 const AP_Param::GroupInfo PlaneProfiles::var_info[] = {
@@ -240,7 +359,140 @@ void PlaneProfiles::init()
             s.base = s.from = s.applied = s.param->cast_to_float(s.type);
         }
     }
+    static const char * const field_names[] = { "FUNCTION", "MIN", "MAX", "TRIM", "REVERSED" };
+    servo_state = NEW_NOTHROW ServoState[NUM_SERVO_CHANNELS];
+    if (servo_state == nullptr) {
+        return;
+    }
+    for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
+        ServoState &s = servo_state[i];
+        for (uint8_t f=0; f<ARRAY_SIZE(field_names); f++) {
+            char name[AP_MAX_NAME_SIZE+1];
+            hal.util->snprintf(name, sizeof(name), "SERVO%u_%s", unsigned(i+1), field_names[f]);
+            s.param[f] = AP_Param::find(name, &s.type[f]);
+            if (s.param[f] != nullptr) {
+                s.base[f] = s.applied[f] = s.param[f]->cast_to_float(s.type[f]);
+            }
+        }
+    }
     initialised = true;
+}
+
+/*
+  check the servo setup a profile gives. Returns nullptr if the
+  aircraft can be flown with it, or what is wrong with it
+ */
+const char *PlaneProfiles::check(uint8_t number) const
+{
+    if (number == 0) {
+        return nullptr;
+    }
+    const PlaneProfile &p = profile[number-1];
+    if (!p.uses(PlaneProfile::Use::SERVOS)) {
+        return nullptr;
+    }
+    const uint8_t function_field = uint8_t(PlaneProfileServo::Field::FUNCTION);
+    uint32_t seen = 0;
+    for (uint8_t i=0; i<AP_PLANE_PROFILE_SERVOS; i++) {
+        const PlaneProfileServo &s = p.get_servo(i);
+        const uint8_t channel = s.channel();
+        if (channel == 0) {
+            continue;
+        }
+        if (channel > NUM_SERVO_CHANNELS) {
+            return "bad output";
+        }
+        if (seen & (1U << (channel-1))) {
+            return "output used twice";
+        }
+        seen |= 1U << (channel-1);
+        const auto function = SRV_Channel::Function(int16_t(s.value(PlaneProfileServo::Field::FUNCTION)));
+        const auto base_function = SRV_Channel::Function(int16_t(servo_state[channel-1].base[function_field]));
+        if (function != SRV_Channel::k_none && !SRV_Channel::is_control_surface(function)) {
+            return "not a control surface";
+        }
+        if (base_function != SRV_Channel::k_none && !SRV_Channel::is_control_surface(base_function)) {
+            return "output is not a control surface";
+        }
+        const float servo_min = s.value(PlaneProfileServo::Field::MIN);
+        const float servo_max = s.value(PlaneProfileServo::Field::MAX);
+        const float servo_trim = s.value(PlaneProfileServo::Field::TRIM);
+        if (servo_min >= servo_max || servo_trim < servo_min || servo_trim > servo_max) {
+            return "bad servo range";
+        }
+    }
+
+    // the functions the outputs have with this profile
+    Bitmask<SRV_Channel::k_nr_aux_servo_functions> assigned;
+    for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
+        const PlaneProfileServo *s = p.servo_for(i);
+        const float function = s != nullptr ? s->value(PlaneProfileServo::Field::FUNCTION) : servo_state[i].base[function_field];
+        if (function > 0 && function < SRV_Channel::k_nr_aux_servo_functions) {
+            assigned.set(uint16_t(function));
+        }
+    }
+    const bool elevons = assigned.get(SRV_Channel::k_elevon_left) && assigned.get(SRV_Channel::k_elevon_right);
+    const bool vtail = assigned.get(SRV_Channel::k_vtail_left) && assigned.get(SRV_Channel::k_vtail_right);
+    const bool dspoilers = assigned.get(SRV_Channel::k_dspoilerLeft1) && assigned.get(SRV_Channel::k_dspoilerRight1);
+    const bool flaperons = assigned.get(SRV_Channel::k_flaperon_left) && assigned.get(SRV_Channel::k_flaperon_right);
+    if (!assigned.get(SRV_Channel::k_aileron) && !flaperons && !elevons && !dspoilers) {
+        return "no roll surface";
+    }
+    if (!assigned.get(SRV_Channel::k_elevator) && !elevons && !vtail && !dspoilers) {
+        return "no pitch surface";
+    }
+    return nullptr;
+}
+
+bool PlaneProfiles::pre_arm_check(char *failure, uint8_t failure_len) const
+{
+    if (!initialised) {
+        return true;
+    }
+    for (uint8_t i=1; i<=AP_PLANE_PROFILES_NUM; i++) {
+        const char *problem = check(i);
+        if (problem != nullptr) {
+            hal.util->snprintf(failure, failure_len, "Profile %u: %s", unsigned(i), problem);
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
+  write the servo setup of the profile in use to the SERVOn
+  parameters, in memory only
+ */
+void PlaneProfiles::update_servos()
+{
+    const PlaneProfile *p = current == 0 ? nullptr : &profile[current-1];
+    bool function_changed = false;
+    bool any_changed = false;
+    for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
+        ServoState &s = servo_state[i];
+        const PlaneProfileServo *slot = p != nullptr ? p->servo_for(i) : nullptr;
+        any_changed |= slot != nullptr;
+        for (uint8_t f=0; f<uint8_t(PlaneProfileServo::Field::NUM_FIELDS); f++) {
+            if (s.param[f] == nullptr) {
+                continue;
+            }
+            // as for the other values, what the user sets is the base value
+            const float now = s.param[f]->cast_to_float(s.type[f]);
+            if (!is_equal(now, s.applied[f])) {
+                s.base[f] = now;
+            }
+            const float value = slot != nullptr ? slot->value(PlaneProfileServo::Field(f)) : s.base[f];
+            if (!is_equal(value, now)) {
+                s.param[f]->set_float(value, s.type[f]);
+                function_changed |= f == uint8_t(PlaneProfileServo::Field::FUNCTION);
+            }
+            s.applied[f] = s.param[f]->cast_to_float(s.type[f]);
+        }
+    }
+    servos_applied = any_changed;
+    if (function_changed) {
+        SRV_Channels::update_aux_servo_function();
+    }
 }
 
 // the value a target parameter moves towards
@@ -331,8 +583,9 @@ void PlaneProfiles::start_blend(uint8_t number, Reason reason)
     }
     blend_start_ms = AP_HAL::millis();
     blend_progress = 0;
+    rejected = -1;
     gcs().send_text(MAV_SEVERITY_INFO, "Profile %u", unsigned(current));
-    write_log(previous, current, reason);
+    write_log(previous, current, reason, true);
 }
 
 void PlaneProfiles::update()
@@ -357,8 +610,21 @@ void PlaneProfiles::update()
     Reason reason {};
     const uint8_t number = wanted(reason);
     if (number != current) {
-        start_blend(number, reason);
+        const char *problem = check(number);
+        if (problem == nullptr) {
+            start_blend(number, reason);
+        } else if (rejected != number) {
+            // refuse a profile the aircraft can not be flown with,
+            // and say so once
+            rejected = number;
+            gcs().send_text(MAV_SEVERITY_WARNING, "Profile %u refused: %s", unsigned(number), problem);
+            write_log(current, number, reason, false);
+        }
+    } else {
+        rejected = -1;
     }
+
+    update_servos();
 
     if (blend_progress < 1) {
         const float duration = blend_time.get();
@@ -388,17 +654,18 @@ void PlaneProfiles::update()
     }
 }
 
-void PlaneProfiles::write_log(uint8_t from, uint8_t to, Reason reason) const
+void PlaneProfiles::write_log(uint8_t from, uint8_t to, Reason reason, bool accepted) const
 {
 #if HAL_LOGGING_ENABLED
     // @LoggerMessage: PRF
     // @Description: Flight profile changes
     // @Field: TimeUS: Time since system startup
     // @Field: From: profile which was in use
-    // @Field: To: profile now in use
+    // @Field: To: profile asked for
     // @Field: Rsn: reason for the change, 0 startup, 1 profile switch, 2 flight mode switch, 3 automatic mode, 4 tuning
-    AP::logger().Write("PRF", "TimeUS,From,To,Rsn", "QBBB",
-                       AP_HAL::micros64(), from, to, uint8_t(reason));
+    // @Field: Ok: 1 if the profile was taken into use, 0 if it was refused
+    AP::logger().Write("PRF", "TimeUS,From,To,Rsn,Ok", "QBBBB",
+                       AP_HAL::micros64(), from, to, uint8_t(reason), uint8_t(accepted));
 #endif
 }
 

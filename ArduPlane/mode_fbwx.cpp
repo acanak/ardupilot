@@ -794,6 +794,12 @@ float ModeFBWX::pitch_law(float stick, bool &hold_attitude)
 
 void ModeFBWX::update()
 {
+#if AP_PLANE_PROFILES_ENABLED
+    if (plane.profiles.enabled()) {
+        // a flight profile can change the surfaces in flight
+        update_surfaces();
+    }
+#endif
     // the attitude target is maintained in run(), fill in the roll
     // and pitch targets for the GCS and logs
     plane.nav_roll_cd = degrees(target_q.get_euler_roll()) * 100;

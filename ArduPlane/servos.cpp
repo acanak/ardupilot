@@ -1087,6 +1087,12 @@ void Plane::servos_auto_trim(void)
     if (!is_flying()) {
         return;
     }
+#if AP_PLANE_PROFILES_ENABLED
+    if (profiles.servos_changed()) {
+        // the trim found would be saved to the base parameters
+        return;
+    }
+#endif
 #if HAL_QUADPLANE_ENABLED
     if (!quadplane.allow_servo_auto_trim()) {
         // can't auto-trim with quadplane motors running
