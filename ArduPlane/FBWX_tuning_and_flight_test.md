@@ -16,6 +16,10 @@ sorti bazlı uçuş test kartları.
 >   noktası aşağıda "ilk kez" olarak işaretlidir.
 > - SITL nozzle modeli basittir ve nozzle çiftli uçakta hava hızı yokken yaw
 >   kontrolü yoktur (yaw nozzle'ı veya pervane akışında rudder gerekir).
+> - Uçuş profilleri (`AP_PLANE_PROFILES_ENABLED`, Aşama F) yalnızca SITL'de
+>   test edilmiştir. Uçuşta servo yapılandırması değiştirmek, yanlış kurulmuş
+>   bir profilde kontrol kaybına yol açabilir; Kart 7'deki yer kontrolleri
+>   atlanmamalıdır.
 > - Belgedeki irtifa, hız ve tolerans değerleri öneridir. Kendi uçağınız,
 >   sahanız ve emniyet kurallarınıza göre test sorumlusu tarafından
 >   onaylanmalıdır.
@@ -241,6 +245,97 @@ Departure: AoA limitlerin 10° dışına veya (sideslip sensörü varsa) sidesli
 | Düşük hızda burun tutulamıyor | `TVC_GAIN` artır; itki/ağırlık yeterli mi? |
 | Nozzle çiftinde roll yok | Pitch önceliklidir; pitch talebi doymuşsa roll'a pay kalmaz |
 
+#### Aşama F — Uçuş profilleri
+
+Profil, seçiliyken temel parametrelerin bir kısmının yerine geçen bir değer
+setidir. **Profil 0 temel parametre setidir (Normal)** ve geri düşüş
+profilidir; profil 1–3 onun üstüne biner. Derleme bayrağı
+`AP_PLANE_PROFILES_ENABLED` (SITL'de açık, kartlarda varsayılan kapalı),
+çalışma anında `PRF_ENABLE = 1` ve yeniden başlatma gerekir.
+
+**Kurulum sırası:** önce Aşama A–E'yi temel parametrelerle (profil 0)
+tamamlayın. Profilleri ondan sonra, birer birer ekleyin.
+
+`PRFn_USE` bit maskesi profilin hangi grupları devraldığını seçer. Seçilmeyen
+grup temel parametreleri kullanır; seçilen grubun **bütün** değerleri
+doldurulmalıdır.
+
+| Bit | Grup | Profil parametreleri | Yerine geçtiği |
+|---|---|---|---|
+| 0 | Servo çıkışları | `PRFn_S1_`…`S8_` (`CH`, `FUNCTION`, `MIN`, `MAX`, `TRIM`, `REVERSED`) | `SERVOx_` |
+| 1 | Rate kontrolcü ayarı | `PRFn_RLL_/PIT_/YAW_` × `P, I, D, FF, IMAX` | `RLL_RATE_`, `PTCH_RATE_`, `YAW_RATE_` |
+| 2 | Rate ve expo | `PRFn_RLL_RATE, PIT_RATE, YAW_RATE, EXPO_R/P/Y` | `ACRO_*_RATE`, `FBWX_*_RATE`, `MAN_EXPO_*` |
+| 3 | FBWX limitleri | `PRFn_G_MAX, G_MIN, AOA_MAX, AOA_MIN, OPTIONS, XOVER_SPD, RAD_SPD` | aynı adlı `FBWX_` |
+| 4 | FBWX kazançları | `PRFn_NZ_P, NZ_I, SSA_P, AOA_P, KE_GAIN, HOLD_TC` | aynı adlı `FBWX_` |
+| 5 | Mikser | `PRFn_MIX_GAIN, DSP_RUDRT` | `MIXING_GAIN`, `DSPOILR_RUD_RATE` |
+| 6 | Thrust vectoring | `PRFn_TVC_GAIN` (0 = kapalı), `TVC_SPD` | `FBWX_TVC_` |
+
+**Seçim** (öncelik sırasıyla):
+
+1. Otomatik modlar (AUTO, RTL, LOITER, GUIDED, CIRCLE…) ve radyo failsafe'i:
+   `PRF_AUTO` (varsayılan 0).
+2. AUTOTUNE ve verici üzerinden ayar (`TUNE_PARAM` ≠ 0): her zaman profil 0.
+3. Profil anahtarı, `RCx_OPTION = 187`: alçak = profil 0, orta = profil 1,
+   yüksek = profil 2. Aynı fonksiyon GCS'den `MAV_CMD_DO_AUX_FUNCTION` ile de
+   tetiklenebilir.
+4. Uçuş modu anahtarı: `PRF_MODE1..6`, o konuma gelindiğinde seçilecek profil
+   (−1 = değiştirme). Profil anahtarı atanmışsa bu eşleme kullanılmaz.
+5. `PRF_DEFAULT`.
+
+Profiller MANUAL, STABILIZE, TRAINING, ACRO, FBWA, FBWB, CRUISE ve FBWX
+modlarında geçerlidir.
+
+**Geçiş.** Yerde (disarm) anlıktır. Uçuşta kazanç, rate ve limitler
+`PRF_BLEND_T` (varsayılan 0,5 s) boyunca harmanlanır. Servo yapılandırması ve
+mikser tek adımda değişir; her çıkıştaki sıçrama ölçülür, roll/pitch/yaw
+talebiyle karşılanabilen kısmı rate integratörlerine aktarılır, kalanı
+`PRF_BLEND_T` boyunca söndürülür. `FBWX_OPTIONS` bitleri geçişin ortasında
+değişir.
+
+**Servo yuvaları için kurallar.** Kurala uymayan profil arming'i engeller ve
+uçuşta seçilirse reddedilir (`Profile n refused: …`).
+
+- Yalnız kontrol yüzeyi fonksiyonları atanabilir; temel ayarda motor veya gaz
+  olan bir çıkış devralınamaz.
+- Profil uygulandığında roll ve pitch yüzeyi kalmalıdır.
+- Bir çıkış profilde bir kez kullanılır; `MIN < MAX` ve `MIN ≤ TRIM ≤ MAX`.
+- Yuva, çıkışın bütün değerlerini değiştirir: temel ayarda `REVERSED = 1` olan
+  bir servo için yuvada da `REVERSED = 1` yazılmalıdır.
+
+**Farklı yüzey gücü.** Bir profil roll veya pitch gücünü değiştiriyorsa
+(ör. flaplar flaperon olunca roll gücü artar), o eksenin kazançlarını aynı
+oranda küçültün (`PRFn_USE` bit 1). Aksi halde profilde o eksen salınır.
+
+**Bekleme.** Silahlıyken FBWX departure toparlaması, sağlıksız AHRS veya radyo
+failsafe'i sırasında profil değişmez (`Profile n waiting`). Durum 5 s içinde
+geçmezse istek düşer (`Profile n dropped`) ve profilin yeniden seçilmesi
+gerekir.
+
+> **Parametre kaydı uyarıları**
+>
+> - Profil değerleri temel parametrelere yalnızca bellekte yazılır. Profil
+>   etkinken GCS parametre listesi **profilin** değerlerini gösterir.
+> - Profil etkinken GCS'den tek bir parametre yazarsanız, yazdığınız değer
+>   temel değer olur ve profil değeri yeniden uygulanır.
+> - Profil etkinken parametre listesinin **tamamını** araca geri yazmayın veya
+>   dosyaya kaydedip sonra yüklemeyin: profil değerleri temel değer olarak
+>   kalıcı hale gelir. Parametre yedeğini profil 0'da alın.
+> - Servo yapılandırmasını değiştiren bir profil etkinken `SERVO_AUTO_TRIM`
+>   çalışmaz.
+
+**Log.** `PRF` mesajı: `From`, `To`, `Rsn` (0 açılış, 1 profil anahtarı,
+2 mod anahtarı, 3 otomatik mod, 4 ayar), `Ok` (1 uygulandı, 0 reddedildi,
+2 bekledikten sonra düştü).
+
+| Belirti | Düzeltme |
+|---|---|
+| Profil seçilince `refused: no roll surface` | Yuvalar roll yüzeyini kaldırıyor; fonksiyonları kontrol et |
+| Arming: `Profile n: output is not a control surface` | Yuva motor/gaz çıkışını gösteriyor; `CH` yanlış |
+| Geçişte pitch sarsıntısı | `PRF_BLEND_T` artır; profilin `TRIM` değerlerini temel ayarla karşılaştır |
+| Profilde bir eksen salınıyor | Yüzey gücü arttı; o eksenin `P/I/D/FF` değerlerini küçült |
+| Profilde yüzey ters çalışıyor | Yuvadaki `REVERSED` temel ayardakiyle aynı değil |
+| Anahtar oynatılıyor, profil değişmiyor | Otomatik mod, AUTOTUNE veya `TUNE_PARAM` ≠ 0; ya da istek düşmüş, anahtarı geri alıp yeniden seçin |
+
 ### 1.3 `FBWX.Flg` bit tablosu
 
 | Bit | Değer | Anlam |
@@ -394,6 +489,47 @@ kalitesini göstermez.
 | 6.4 | Humpty bump, stall turn | Dik hatlarda rudder nötr | |
 | 6.5 | Yüksek AoA geçiş (show) | `AOA_SHOW` | |
 | 6.6 | Hover / dik tutma (nozzle varsa) | İtki/ağırlık > 1 gerekir | |
+
+### Kart 7 — Uçuş profilleri (Aşama F)
+
+Yalnızca Kart 1–5 profil 0 ile geçildikten sonra. Her profil için ayrı ayrı
+uygulayın. SITL'de dört otomatik testle doğrulanmıştır (`FlightProfiles`,
+`FlightProfilesServos`, `FlightProfilesBlend`, `FlightProfilesSafety`); gerçek
+uçakta ilk kez denenecektir.
+
+**Yerde (pervane sökülü veya motor emniyette):**
+
+| # | Test noktası | Uygulama | Geçme kriteri | G/K |
+|---|---|---|---|---|
+| 7.1 | Arming kontrolü | Bütün profiller kurulu, arm et | Profil hatası yok | |
+| 7.2 | Profil seçimi | Anahtarı üç konuma al | GCS'de `Profile 0/1/2`; `PRF` logu | |
+| 7.3 | Yüzey yönleri, her profilde | MANUAL'da roll, pitch, rudder çubukları | Her yüzey doğru yönde; hiçbiri ters değil | |
+| 7.4 | Stabilizasyon yönleri, her profilde | FBWA'da uçağı elle yatır ve burnunu kaldır | Yüzeyler düzeltici yönde | |
+| 7.5 | Servo sınırları, her profilde | Tam çubuk sapmaları | Mekanik dayanma yok | |
+| 7.6 | Nötr konum farkı | Çubuklar nötrken profiller arasında geç | Yüzeylerin yer değiştirmesi beklenen kadar; not al | |
+| 7.7 | Geçersiz profil | Bir profilde aileron çıkışını boş bırak, seç | `refused`; yüzeyler değişmez; sonra düzelt | |
+| 7.8 | Parametre yedeği | Profil 0'da parametreleri kaydet | Yedek profil 0'da alındı | |
+
+**Uçuşta (emniyet irtifasında, düz uçuştan başlayarak):**
+
+| # | Test noktası | Uygulama | Geçme kriteri | G/K |
+|---|---|---|---|---|
+| 7.9 | İlk geçiş (**ilk kez**) | FBWA, düz uçuş, `PRF_BLEND_T = 2`; profil 0 → 1 | Sarsıntı küçük; uçak kontrol altında. Değilse hemen profil 0 | |
+| 7.10 | Geri dönüş | Profil 1 → 0 | Aynı | |
+| 7.11 | Profilde uçuş karakteri | Profil 1'de Kart 1.3–1.5 (rate basamakları) | Salınım yok, rate takibi iyi | |
+| 7.12 | Harman süresini kısalt | `PRF_BLEND_T` 1, sonra 0,5; 7.9–7.10 tekrarı | Düz uçuşta ±0,2 g ve ±3° içinde (SITL: 0,07 g) | |
+| 7.13 | FBWX'te geçiş | FBWX, düz uçuş, iki yönde | Aynı ölçüt | |
+| 7.14 | Yatışta geçiş | FBWX, 60° yatış, eller serbest, iki yönde | Yatış ±3°, yük ±0,2 g | |
+| 7.15 | Çekişte geçiş | FBWX, sabit çekiş sırasında | g'de belirgin basamak yok | |
+| 7.16 | Rate limitleri | Her profilde tam roll çubuğu | Roll hızı profilin `RLL_RATE` değerinde | |
+| 7.17 | Mod ile profil | `PRF_MODEn` kuruluysa mod anahtarını gez | Beklenen profil; profil anahtarı önceliklidir | |
+| 7.18 | Otomatik mod | Profil 1'deyken RTL, sonra geri | RTL'de `PRF_AUTO`; dönüşte profil 1 | |
+| 7.19 | Radyo failsafe'i | Profil 1'deyken vericiyi kapat (saha kuralları izin veriyorsa) | Failsafe modunda `PRF_AUTO`; radyo gelince profil 1 | |
+| 7.20 | Diğer profiller | 7.9–7.16'yı profil 2 ve 3 için tekrarla | Aynı | |
+
+**Durdurma kriteri:** bir geçişte uçak beklenmedik yönde hareket ederse veya
+salınım başlarsa profil anahtarını alçak konuma (profil 0) alın; düzelmezse
+MANUAL. O profil yerde yeniden kontrol edilmeden uçulmaz.
 
 ### Sorti kayıt formu
 
