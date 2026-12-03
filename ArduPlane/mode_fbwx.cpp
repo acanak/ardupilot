@@ -502,6 +502,26 @@ float ModeFBWX::yaw_law(float stick, float stab_roll_rate_dps, bool &hold_attitu
         hold_attitude = true;
         return stick * yaw_rate_max.get();
     }
+
+    // On a steep climb or dive any gravity along the body Y axis
+    // curves the flight path sideways. Following that with the nose
+    // to keep sideslip at zero is a gravity turn, which on the way up
+    // tilts the wings further and takes a loop or a vertical line out
+    // of its plane. With a neutral stick hold yaw attitude there
+    // instead, the small sideslip which results balances the gravity.
+    const float cos_pitch = ahrs.cos_pitch();
+    if (cos_pitch < 0.5f) {
+        ssa.steep = true;
+    } else if (cos_pitch > 0.6f) {
+        ssa.steep = false;
+    }
+    if (ssa.steep && is_zero(stick)) {
+        ssa.demand = 0;
+        ssa.knife_edge = 0;
+        hold_attitude = true;
+        return 0;
+    }
+
     hold_attitude = false;
     flags |= uint16_t(Flag::SSA_COMMAND);
 

@@ -391,6 +391,7 @@ private:
     struct {
         float demand;       // demanded sideslip, deg
         float knife_edge;   // part of the demand which is holding the flight path, deg
+        bool steep;         // pitch is too steep for turn coordination
     } ssa;
 
     // attitude target
