@@ -248,6 +248,10 @@ public:
     // get the output value as a pwm value
     uint16_t get_output_pwm(void) const { return output_pwm; }
 
+    // move the calculated output by an offset. For a vehicle which
+    // blends from one servo setup to another
+    void offset_output_pwm(int16_t offset) { output_pwm = constrain_int32(int32_t(output_pwm) + offset, 500, 2500); }
+
     // set normalised output from -1 to 1, assuming 0 at mid point of servo_min/servo_max
     void set_output_norm(float value);
 
