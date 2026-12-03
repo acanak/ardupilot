@@ -195,6 +195,14 @@ private:
     uint16_t last_pwm[NUM_SERVO_CHANNELS];
     int8_t rejected = -1;
 
+    // a profile change which waits for the aircraft to be under control
+    int8_t waiting = -1;
+    uint32_t waiting_start_ms;
+
+    // transmitter tuning selection, which saves the gains it changes
+    AP_Param *tuning_param;
+    enum ap_var_type tuning_type;
+
     uint8_t current;
     float blend_progress = 1;
     uint32_t blend_start_ms;
@@ -206,7 +214,13 @@ private:
     bool valid(int8_t number) const { return number >= 0 && number <= AP_PLANE_PROFILES_NUM; }
     float goal(uint8_t target) const;
     void start_blend(uint8_t number, Reason reason);
-    void write_log(uint8_t from, uint8_t to, Reason reason, bool accepted) const;
+    enum class Result : uint8_t {
+        REFUSED = 0,
+        TAKEN   = 1,
+        DROPPED = 2,
+    };
+    void write_log(uint8_t from, uint8_t to, Reason reason, Result result) const;
+    bool must_wait(Reason reason) const;
     void update_servos();
     void transfer_integrators();
     void blend_mixed_outputs();

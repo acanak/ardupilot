@@ -359,6 +359,8 @@ void PlaneProfiles::init()
             s.base = s.from = s.applied = s.param->cast_to_float(s.type);
         }
     }
+    tuning_param = AP_Param::find("TUNE_PARAM", &tuning_type);
+
     static const char * const field_names[] = { "FUNCTION", "MIN", "MAX", "TRIM", "REVERSED" };
     servo_state = NEW_NOTHROW ServoState[NUM_SERVO_CHANNELS];
     if (servo_state == nullptr) {
@@ -711,7 +713,9 @@ uint8_t PlaneProfiles::wanted(Reason &reason) const
         reason = Reason::AUTO;
         return valid(auto_profile.get()) ? auto_profile.get() : 0;
     }
-    if (plane.autotuning) {
+    if (plane.autotuning ||
+        (tuning_param != nullptr && !is_zero(tuning_param->cast_to_float(tuning_type)))) {
+        // transmitter tuning saves the gains too
         reason = Reason::TUNING;
         return 0;
     }
@@ -754,6 +758,31 @@ void PlaneProfiles::mode_switch_changed(uint8_t position)
     }
 }
 
+/*
+  A profile changes the surfaces and gains under the pilot. That has
+  to wait while the aircraft is not under control, or while the
+  selection can not be trusted
+ */
+bool PlaneProfiles::must_wait(Reason reason) const
+{
+    if (!plane.arming.is_armed()) {
+        return false;
+    }
+    if (!plane.ahrs.healthy()) {
+        return true;
+    }
+#if MODE_FBWX_ENABLED
+    if (plane.control_mode == &plane.mode_fbwx && plane.mode_fbwx.departed()) {
+        return true;
+    }
+#endif
+    if (plane.failsafe.rc_failsafe && reason != Reason::AUTO) {
+        // the switches are not being read
+        return true;
+    }
+    return false;
+}
+
 void PlaneProfiles::start_blend(uint8_t number, Reason reason)
 {
     const uint8_t previous = current;
@@ -765,7 +794,7 @@ void PlaneProfiles::start_blend(uint8_t number, Reason reason)
     blend_progress = 0;
     rejected = -1;
     gcs().send_text(MAV_SEVERITY_INFO, "Profile %u", unsigned(current));
-    write_log(previous, current, reason, true);
+    write_log(previous, current, reason, Result::TAKEN);
 }
 
 void PlaneProfiles::update()
@@ -789,19 +818,33 @@ void PlaneProfiles::update()
 
     Reason reason {};
     const uint8_t number = wanted(reason);
-    if (number != current) {
+    if (number == current) {
+        rejected = -1;
+        waiting = -1;
+    } else if (rejected != number) {
         const char *problem = check(number);
-        if (problem == nullptr) {
-            start_blend(number, reason);
-        } else if (rejected != number) {
+        const uint32_t now_ms = AP_HAL::millis();
+        if (problem != nullptr) {
             // refuse a profile the aircraft can not be flown with,
             // and say so once
             rejected = number;
+            waiting = -1;
             gcs().send_text(MAV_SEVERITY_WARNING, "Profile %u refused: %s", unsigned(number), problem);
-            write_log(current, number, reason, false);
+            write_log(current, number, reason, Result::REFUSED);
+        } else if (!must_wait(reason)) {
+            waiting = -1;
+            start_blend(number, reason);
+        } else if (waiting != number) {
+            waiting = number;
+            waiting_start_ms = now_ms;
+            gcs().send_text(MAV_SEVERITY_WARNING, "Profile %u waiting", unsigned(number));
+        } else if (now_ms - waiting_start_ms > 5000) {
+            // give up, the profile has to be selected again
+            rejected = number;
+            waiting = -1;
+            gcs().send_text(MAV_SEVERITY_WARNING, "Profile %u dropped", unsigned(number));
+            write_log(current, number, reason, Result::DROPPED);
         }
-    } else {
-        rejected = -1;
     }
 
     update_servos();
@@ -841,7 +884,7 @@ void PlaneProfiles::update()
     }
 }
 
-void PlaneProfiles::write_log(uint8_t from, uint8_t to, Reason reason, bool accepted) const
+void PlaneProfiles::write_log(uint8_t from, uint8_t to, Reason reason, Result result) const
 {
 #if HAL_LOGGING_ENABLED
     // @LoggerMessage: PRF
@@ -850,9 +893,9 @@ void PlaneProfiles::write_log(uint8_t from, uint8_t to, Reason reason, bool acce
     // @Field: From: profile which was in use
     // @Field: To: profile asked for
     // @Field: Rsn: reason for the change, 0 startup, 1 profile switch, 2 flight mode switch, 3 automatic mode, 4 tuning
-    // @Field: Ok: 1 if the profile was taken into use, 0 if it was refused
+    // @Field: Ok: 1 if the profile was taken into use, 0 if it was refused, 2 if it was dropped after waiting for the aircraft to be under control
     AP::logger().Write("PRF", "TimeUS,From,To,Rsn,Ok", "QBBBB",
-                       AP_HAL::micros64(), from, to, uint8_t(reason), uint8_t(accepted));
+                       AP_HAL::micros64(), from, to, uint8_t(reason), uint8_t(result));
 #endif
 }
 

@@ -270,6 +270,9 @@ public:
     ModeFBWX();
 
     Mode::Number mode_number() const override { return Mode::Number::FBWX; }
+
+    // true while the mode is recovering from a departure
+    bool departed() const { return envelope.departed; }
     const char *name() const override { return "FBWX"; }
     const char *name4() const override { return "FBWX"; }
 
