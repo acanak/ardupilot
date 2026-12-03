@@ -6915,32 +6915,32 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         self.start_subtest("The profile switch takes priority")
         self.set_parameter("RC9_OPTION", PROFILE_SWITCH)
-        self.set_rc(9, 1500)
+        self.set_rc(9, 2000)
         self.reboot_sitl()
         wait_roll_rate(150)
         self.set_rc(8, 1900)
         self.wait_mode('MANUAL')
         self.delay_sim_time(1)
         wait_roll_rate(150)
-        self.set_rc(9, 1000)
+        self.set_rc(9, 1500)
         wait_roll_rate(60)
-        self.start_subtest("Profile 3 takes nothing over and uses the base values")
-        self.set_rc(9, 2000)
+        self.start_subtest("The low position selects the base values")
+        self.set_rc(9, 1000)
         wait_roll_rate(100)
 
         self.start_subtest("A value set while a profile is active is the new base value")
-        self.set_rc(9, 1000)
+        self.set_rc(9, 1500)
         wait_roll_rate(60)
         self.send_set_parameter_direct("FBWX_RLL_RATE", 110)
         self.delay_sim_time(1)
         self.assert_parameter_value("FBWX_RLL_RATE", 60)
-        self.set_rc(9, 2000)
+        self.set_rc(9, 1000)
         self.wait_parameter_value("FBWX_RLL_RATE", 110)
         self.assert_parameter_value("ACRO_ROLL_RATE", base_acro)
         self.set_parameter("FBWX_RLL_RATE", 100)
 
         self.set_rc(8, 1550)
-        self.set_rc(9, 1000)
+        self.set_rc(9, 1500)
         self.takeoff(alt=150, mode='FBWA')
 
         def peak_roll_rate(name):
@@ -6964,7 +6964,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         slow = peak_roll_rate("profile 1")
         if slow < 40 or slow > 80:
             raise NotAchievedException("Profile 1 rolled at %.0f deg/s, want 60" % slow)
-        self.set_rc(9, 1500)
+        self.set_rc(9, 2000)
         wait_roll_rate(150)
         fast = peak_roll_rate("profile 2")
         if fast < 115 or fast > 185:
@@ -6973,7 +6973,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.start_subtest("In flight the values move over the blend time")
         self.set_parameter("PRF_BLEND_T", 6)
         self.wait_level_flight(timeout=60)
-        self.set_rc(9, 1000)
+        self.set_rc(9, 1500)
         self.delay_sim_time(2)
         part = self.get_parameter("FBWX_RLL_RATE")
         if part <= 65 or part >= 145:
@@ -7033,47 +7033,47 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.set_rc(9, 1000)
         self.reboot_sitl()
         self.set_parameters({
-            # profile 1 flies the base setup. Profile 2 uses the tail
-            # halves as elevons and the flaps as flaperons
-            "PRF2_USE": USE_SERVOS | USE_MIXER,
-            "PRF2_MIX_GAIN": 1.0,
-            "PRF2_S1_CH": 2,
-            "PRF2_S1_FUNCTION": ELEVON_LEFT,
-            "PRF2_S1_REVERSED": 1,
-            "PRF2_S2_CH": 5,
-            "PRF2_S2_FUNCTION": ELEVON_RIGHT,
-            "PRF2_S2_REVERSED": 1,
-            "PRF2_S3_CH": 6,
-            "PRF2_S3_FUNCTION": FLAPERON_LEFT,
-            "PRF2_S3_MIN": 1200,
-            "PRF2_S3_MAX": 1800,
-            "PRF2_S4_CH": 8,
-            "PRF2_S4_FUNCTION": FLAPERON_RIGHT,
-            "PRF2_S4_MIN": 1200,
-            "PRF2_S4_MAX": 1800,
-            # profile 3 leaves the aircraft without a roll surface
-            "PRF3_USE": USE_SERVOS,
-            "PRF3_S1_CH": 1,
-            "PRF3_S1_FUNCTION": 0,
+            # profile 1 uses the tail halves as elevons and the flaps
+            # as flaperons
+            "PRF1_USE": USE_SERVOS | USE_MIXER,
+            "PRF1_MIX_GAIN": 1.0,
+            "PRF1_S1_CH": 2,
+            "PRF1_S1_FUNCTION": ELEVON_LEFT,
+            "PRF1_S1_REVERSED": 1,
+            "PRF1_S2_CH": 5,
+            "PRF1_S2_FUNCTION": ELEVON_RIGHT,
+            "PRF1_S2_REVERSED": 1,
+            "PRF1_S3_CH": 6,
+            "PRF1_S3_FUNCTION": FLAPERON_LEFT,
+            "PRF1_S3_MIN": 1200,
+            "PRF1_S3_MAX": 1800,
+            "PRF1_S4_CH": 8,
+            "PRF1_S4_FUNCTION": FLAPERON_RIGHT,
+            "PRF1_S4_MIN": 1200,
+            "PRF1_S4_MAX": 1800,
+            # profile 2 leaves the aircraft without a roll surface
+            "PRF2_USE": USE_SERVOS,
+            "PRF2_S1_CH": 1,
+            "PRF2_S1_FUNCTION": 0,
         })
 
         self.start_subtest("A profile which can not be flown stops arming")
         self.wait_ready_to_arm(require_absolute=False, check_prearm_bit=False)
-        self.assert_prearm_failure("Profile 3: no roll surface", other_prearm_failures_fatal=False)
+        self.assert_prearm_failure("Profile 2: no roll surface", other_prearm_failures_fatal=False)
 
         self.start_subtest("A profile which can not be flown is refused")
         self.context_collect('STATUSTEXT')
         self.set_rc(9, 2000)
-        self.wait_statustext("Profile 3 refused: no roll surface", check_context=True)
+        self.wait_statustext("Profile 2 refused: no roll surface", check_context=True)
         self.assert_parameter_value("SERVO1_FUNCTION", AILERON)
 
         self.start_subtest("A profile can not take over a motor output")
         self.set_parameters({
-            "PRF3_S1_CH": 3,
-            "PRF3_S1_FUNCTION": AILERON,
+            "PRF2_S1_CH": 3,
+            "PRF2_S1_FUNCTION": AILERON,
         })
-        self.assert_prearm_failure("Profile 3: output is not a control", other_prearm_failures_fatal=False)
-        self.set_parameter("PRF3_USE", 0)
+        self.assert_prearm_failure("Profile 2: output is not a control", other_prearm_failures_fatal=False)
+        self.set_parameter("PRF2_USE", 0)
         self.set_rc(9, 1000)
 
         base = {
@@ -7166,6 +7166,178 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("Flaperon did not move with the roll stick")
         if max(rate["acrobatic"]) < 1.4 * max(rate["base"]):
             raise NotAchievedException("Tail halves and flaperons gave no extra roll rate")
+
+    def FlightProfilesBlend(self):
+        """Test that a change of flight profile does not disturb the aircraft"""
+        FBWX = 27
+        PROFILE_SWITCH = 187
+        USE_SERVOS = 1 << 0
+        USE_TUNE = 1 << 1
+        USE_MIXER = 1 << 5
+        self.customise_SITL_commandline([], model="plane-elevrev-surfaces", wipe=True)
+        self.set_parameters({
+            "PRF_ENABLE": 1,
+            "RC9_OPTION": PROFILE_SWITCH,
+            "SERVO5_FUNCTION": 19,
+            "SERVO5_REVERSED": 1,
+            "SERVO6_FUNCTION": 2,
+            "SERVO8_FUNCTION": 2,
+            "SERVO8_REVERSED": 1,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.set_rc(9, 1000)
+        self.reboot_sitl()
+        tune = {}
+        for (name, base) in ("RLL", "RLL"), ("PIT", "PTCH"), ("YAW", "YAW"):
+            for gain in "P", "I", "D", "FF", "IMAX":
+                tune["PRF1_%s_%s" % (name, gain)] = self.get_parameter("%s_RATE_%s" % (base, gain))
+        # the tail halves and flaperons double the roll power, so the
+        # roll gains of the profile are halved
+        for gain in "P", "I", "D", "FF":
+            tune["PRF1_RLL_%s" % gain] *= 0.5
+        self.set_parameters(tune)
+        self.set_parameters({
+            "PRF1_USE": USE_SERVOS | USE_TUNE | USE_MIXER,
+            "PRF1_MIX_GAIN": 1.0,
+            "PRF1_S1_CH": 2,
+            "PRF1_S1_FUNCTION": 77,
+            "PRF1_S1_REVERSED": 1,
+            "PRF1_S2_CH": 5,
+            "PRF1_S2_FUNCTION": 78,
+            "PRF1_S2_REVERSED": 1,
+            # the servo centres of the profile are not those of the
+            # base setup, as on an aircraft trimmed for each setup
+            "PRF1_S1_TRIM": 1530,
+            "PRF1_S2_TRIM": 1530,
+            "PRF1_S3_CH": 6,
+            "PRF1_S3_FUNCTION": 24,
+            "PRF1_S3_MIN": 1200,
+            "PRF1_S3_MAX": 1800,
+            "PRF1_S4_CH": 8,
+            "PRF1_S4_FUNCTION": 25,
+            "PRF1_S4_MIN": 1200,
+            "PRF1_S4_MAX": 1800,
+            "FBWX_AOA_MIN": -21,
+        })
+        self.takeoff(alt=200, mode='FBWA')
+
+        def settle(mode):
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1700})
+            self.change_mode('FBWA')
+            self.wait_level_flight(timeout=60)
+            self.delay_sim_time(8)
+            self.change_mode(mode)
+            self.delay_sim_time(3)
+
+        def switch(name, hold=4):
+            for (pwm, direction) in (1500, "in"), (1000, "out"):
+                self.delay_sim_time(2)
+                self.send_statustext("TEST %s %s start" % (name, direction))
+                self.set_rc(9, pwm)
+                self.delay_sim_time(hold)
+                self.send_statustext("TEST %s %s end" % (name, direction))
+
+        for blend_time in 0.5, 0:
+            self.set_parameter("PRF_BLEND_T", blend_time)
+            tag = "blend" if blend_time > 0 else "step"
+            self.start_subtest("Level flight in FBWA, %s" % tag)
+            settle('FBWA')
+            switch("%s level-fbwa" % tag)
+            self.start_subtest("Level flight in FBWX, %s" % tag)
+            settle(FBWX)
+            switch("%s level-fbwx" % tag)
+            self.start_subtest("60 degree bank in FBWX, %s" % tag)
+            settle(FBWX)
+            self.set_rc(1, 1700)
+            self.wait_roll(60, 5, timeout=20)
+            self.set_rc(1, 1500)
+            self.delay_sim_time(2)
+            switch("%s bank" % tag, hold=3)
+            self.start_subtest("Pull in FBWX, %s" % tag)
+            for (pwm, direction) in (1500, "in"), (1000, "out"):
+                settle(FBWX)
+                self.set_rc(3, 2000)
+                self.set_rc(2, 1750)
+                self.delay_sim_time(1.5)
+                self.send_statustext("TEST %s pull %s start" % (tag, direction))
+                self.set_rc(9, pwm)
+                self.delay_sim_time(1.5)
+                self.send_statustext("TEST %s pull %s end" % (tag, direction))
+                self.set_rc(2, 1500)
+            self.set_rc(9, 1000)
+
+        self.change_mode('FBWA')
+        self.delay_sim_time(5)
+        self.disarm_vehicle(force=True)
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        section = None
+        history = []
+        results = {}
+        g = None
+        last_us = None
+        attitude = None
+        while True:
+            m = dfreader.recv_match(type=['IMU', 'ATT', 'MSG'])
+            if m is None:
+                break
+            t = m.get_type()
+            if t == 'MSG':
+                if "TEST" in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST ")[1][:-6]
+                    before = [h[1] for h in history if h[0] > m.TimeUS - 1000000]
+                    g0 = sum(before) / len(before)
+                    results[section] = {
+                        "g0": g0,
+                        "att0": attitude,
+                        "noise": max([abs(x - g0) for x in before]),
+                        "g": 0,
+                        "roll": 0,
+                        "pitch": 0,
+                    }
+                elif "TEST" in m.Message and m.Message.endswith(" end"):
+                    section = None
+            elif t == 'IMU':
+                if m.I != 0:
+                    continue
+                # the load factor, with the vibration filtered out
+                sample = -m.AccZ / 9.80665
+                if g is None:
+                    g = sample
+                else:
+                    alpha = min((m.TimeUS - last_us) * 1.0e-6 / 0.1, 1)
+                    g += (sample - g) * alpha
+                last_us = m.TimeUS
+                history.append((m.TimeUS, g))
+                history = history[-3000:]
+                if section is not None:
+                    results[section]["g"] = max(results[section]["g"], abs(g - results[section]["g0"]))
+            else:
+                attitude = (m.Roll, m.Pitch)
+                if section is not None:
+                    r = results[section]
+                    r["roll"] = max(r["roll"], abs(m.Roll - r["att0"][0]))
+                    r["pitch"] = max(r["pitch"], abs(m.Pitch - r["att0"][1]))
+        for name in sorted(results.keys()):
+            r = results[name]
+            self.progress("%s: load factor moved %.2f g (%.2f in the second before), roll %.1f pitch %.1f deg" %
+                          (name, r["g"], r["noise"], r["roll"], r["pitch"]))
+        for flight in "level-fbwa", "level-fbwx", "bank":
+            for direction in "in", "out":
+                r = results["blend %s %s" % (flight, direction)]
+                # the pitch attitude moves in a banked turn with or
+                # without a profile change, it is checked in level flight
+                pitch_limit = 3 if flight != "bank" else 90
+                if r["g"] > 0.2 or r["roll"] > 3 or r["pitch"] > pitch_limit:
+                    raise NotAchievedException("Profile change disturbed the aircraft, %s %s" % (flight, direction))
+        for direction in "in", "out":
+            # the load factor is already moving in a pull
+            r = results["blend pull %s" % direction]
+            if r["g"] > r["noise"] + 0.2 or r["roll"] > 3:
+                raise NotAchievedException("Profile change disturbed the pull, %s" % direction)
+            # without the blend the servo centres of the profile step the elevator
+            if results["step level-fbwa %s" % direction]["g"] < results["blend level-fbwa %s" % direction]["g"] + 0.1:
+                raise NotAchievedException("The blend made no difference, %s" % direction)
 
     def FBWXAxialRoll(self):
         """Test FBWX holding the nose on its line in a fast roll"""
@@ -9908,6 +10080,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FBWXF3AP23,
             self.FlightProfiles,
             self.FlightProfilesServos,
+            self.FlightProfilesBlend,
         ]
 
     def tests1c(self):
