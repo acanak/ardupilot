@@ -6521,6 +6521,173 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         self.reboot_sitl()
 
+    def FBWXThrustVector(self):
+        """Test FBWX thrust vectoring"""
+        FBWX = 27
+        self.customise_SITL_commandline(
+            [],
+            model="plane-elevrev-tvc",
+            wipe=True)
+        self.set_parameters({
+            "SERVO9_FUNCTION": 190,     # nozzle pitch
+            "SERVO10_FUNCTION": 191,    # nozzle yaw
+            "YAW_RATE_ENABLE": 1,
+            "FBWX_OPTIONS": 0,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.reboot_sitl()
+
+        self.takeoff(alt=200, mode='FBWA')
+
+        def hover(name, gain):
+            self.start_subtest("Hold the nose up with no airspeed, %s" % name)
+            self.set_parameter("FBWX_TVC_GAIN", gain)
+            self.change_mode('FBWA')
+            self.set_rc(2, 1500)
+            self.set_rc(3, 1700)
+            self.wait_level_flight(timeout=60)
+            self.wait_altitude(150, 2000, relative=True, timeout=120)
+            self.change_mode(FBWX)
+            self.set_rc(2, 1000)
+            self.wait_pitch(80, accuracy=8, timeout=30)
+            self.set_rc(2, 1500)
+            # lose the airspeed, then bring in the thrust to hover
+            self.set_rc(3, 1200)
+            self.wait_airspeed(0, 5, timeout=60)
+            self.set_rc(3, 1700)
+            self.send_statustext("TEST %s start" % name)
+            self.delay_sim_time(6)
+            self.send_statustext("TEST %s end" % name)
+
+        hover("nozzle", 2)
+        hover("surfaces", 0)
+
+        self.change_mode('FBWA')
+        self.set_rc(3, 2000)
+        self.delay_sim_time(10)
+        self.disarm_vehicle(force=True)
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        section = None
+        pitch = {}
+        nozzle = {}
+        while True:
+            m = dfreader.recv_match(type=['ATT', 'MSG', 'RCOU'])
+            if m is None:
+                break
+            t = m.get_type()
+            if t == 'MSG':
+                if "TEST" in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST ")[1][:-6]
+                    pitch[section] = []
+                    nozzle[section] = []
+                elif "TEST" in m.Message and m.Message.endswith(" end"):
+                    section = None
+            elif section is not None:
+                if t == 'ATT':
+                    pitch[section].append(m.Pitch)
+                else:
+                    nozzle[section].append(abs(m.C9 - 1500))
+
+        for name in "nozzle", "surfaces":
+            if name not in pitch or len(pitch[name]) < 20:
+                raise NotAchievedException("No log data for %s" % name)
+            self.progress("%s: pitch %.0f to %.0f, nozzle movement %u" %
+                          (name, min(pitch[name]), max(pitch[name]), max(nozzle[name])))
+        if max(nozzle["nozzle"]) < 50:
+            raise NotAchievedException("Nozzle did not move")
+        if max(nozzle["surfaces"]) > 5:
+            raise NotAchievedException("Nozzle moved with FBWX_TVC_GAIN zero")
+        if min(pitch["nozzle"]) < 60:
+            raise NotAchievedException("Nose was not held up with thrust vectoring")
+        if min(pitch["surfaces"]) > min(pitch["nozzle"]) - 20:
+            raise NotAchievedException("Thrust vectoring made no difference")
+
+        self.reboot_sitl()
+
+    def FBWXAllocation(self):
+        """Test FBWX pitch priority on elevons"""
+        FBWX = 27
+        self.customise_SITL_commandline(
+            [],
+            model="plane-elevon",
+            defaults_filepath=self.model_defaults_filepath("plane-elevon"),
+            wipe=True)
+        self.set_parameters({
+            # the simulated elevon aircraft does not reverse the elevator
+            "RC2_REVERSED": 1,
+            # an elevon saturates when the pitch and roll demands add up to full deflection
+            "MIXING_GAIN": 1.0,
+            "FBWX_OPTIONS": 0,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.takeoff(alt=150, mode='FBWA', timeout=120)
+        # fly slowly, so that both demands need a lot of surface
+        self.set_rc(3, 1300)
+        self.wait_level_flight()
+        self.change_mode(FBWX)
+        self.wait_airspeed(0, 17.5, timeout=60)
+
+        self.start_subtest("Full roll stick with a pull")
+        self.send_statustext("TEST both start")
+        self.set_rc_from_map({1: 2000, 2: 1300})
+        self.delay_sim_time(2)
+        self.send_statustext("TEST both end")
+        self.set_rc_from_map({1: 1500, 2: 1500})
+        self.change_mode('FBWA')
+        self.delay_sim_time(10)
+        self.disarm_vehicle(force=True)
+
+        ALLOCATION = 1 << 15
+        dfreader = self.dfreader_for_current_onboard_log()
+        section = False
+        flags = 0
+        elevator = None
+        # elevon travel either side of trim, and the share of it that pitch was given
+        travel = 400
+        pitch_lost = []
+        elevator_max = 0
+        roll_rate = []
+        while True:
+            m = dfreader.recv_match(type=['FBWX', 'MSG', 'AETR', 'RCOU'])
+            if m is None:
+                break
+            t = m.get_type()
+            if t == 'MSG':
+                if "TEST both start" in m.Message:
+                    section = True
+                elif "TEST both end" in m.Message:
+                    section = False
+            elif t == 'AETR':
+                elevator = m.Elev
+            elif not section or elevator is None:
+                continue
+            elif t == 'FBWX':
+                flags |= m.Flg
+                roll_rate.append(m.R)
+            else:
+                wanted = abs(elevator) / 4500.0 * travel
+                got = abs((m.C1 + m.C2) * 0.5 - 1500)
+                pitch_lost.append(wanted - got)
+                elevator_max = max(elevator_max, wanted)
+        if len(pitch_lost) < 20:
+            raise NotAchievedException("No log data")
+        # the two log messages are not written at the same instant, so use the median
+        pitch_lost.sort()
+        median_lost = pitch_lost[len(pitch_lost)//2]
+        self.progress("Elevator up to %.0f of %u, median lost to roll %.0f, roll rate max %.0f deg/s" %
+                      (elevator_max, travel, median_lost, max(roll_rate)))
+        if not flags & ALLOCATION:
+            raise NotAchievedException("Roll was not cut back for pitch")
+        if elevator_max < 0.2 * travel:
+            raise NotAchievedException("Not enough elevator to test the allocation")
+        if abs(median_lost) > 0.05 * travel:
+            raise NotAchievedException("Pitch lost elevon travel to roll")
+        if max(roll_rate) < 20:
+            raise NotAchievedException("No roll rate left")
+
+        self.reboot_sitl()
+
     def FBWXF3AP23(self):
         """Fly the F3A P23 schedule in FBWX with a simulated pilot"""
         # The manoeuvres are those of the scripted aerobatics schedule
@@ -9098,6 +9265,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FBWXLoadFactor,
             self.FBWXSideslip,
             self.FBWXEnvelope,
+            self.FBWXThrustVector,
+            self.FBWXAllocation,
             self.FBWXF3AP23,
         ]
 
