@@ -26,6 +26,11 @@ public:
     */
     void decay_I();
 
+    // move the integrator by a change of the output in centidegrees.
+    // For a change of servo setup which needs a different output to
+    // hold the same moment
+    void adjust_integrator(float output_cd) { rate_pid.set_integrator(rate_pid.get_i() + radians(output_cd * 0.01f)); }
+
     void autotune_start(void);
     void autotune_restore(void);
 

@@ -38,6 +38,11 @@ public:
         _pid_info.I *= 0.995f;
     }
 
+    // move the integrator by a change of the output in centidegrees.
+    // For a change of servo setup which needs a different output to
+    // hold the same moment
+    void adjust_integrator(float output_cd) { rate_pid.set_integrator(rate_pid.get_i() + radians(output_cd * 0.01f)); }
+
     const AP_PIDInfo& get_pid_info(void) const
     {
         return _pid_info;
