@@ -36,6 +36,357 @@ SITL_START_LOCATION = mavutil.location(-35.362938, 149.165085, 585, 354)
 WIND = "0,180,0.2"  # speed,direction,variance
 
 
+
+class FBWXSimulatedPilot(object):
+    """Flies aerobatic figures with the sticks, for testing FBWX.
+
+    The pilot knows the attitude each figure should pass through and
+    moves the sticks to follow it.  A pitch input is sized as the load
+    factor that gives the wanted radius at the current airspeed, a roll
+    input as a roll rate.  Lines are left to the mode: the sticks are
+    only moved when the attitude is clearly off.
+    """
+
+    class Result(object):
+        def __init__(self, name, line_error_max=None):
+            self.name = name
+            if line_error_max is not None:
+                self.LINE_ERROR_MAX = line_error_max
+            self.attitude_error = 0     # worst error at the end of a segment, degrees
+            self.line_error = 0         # worst flight path error on a line, degrees
+            self.exit_error = 0         # attitude error at the end of the figure
+            self.nz_min = 1
+            self.nz_max = 1
+            self.airspeed_min = 1000
+            self.alt_min = 10000
+            self.alt_max = -10000
+            self.problem = None
+
+        ATTITUDE_ERROR_MAX = 15
+        LINE_ERROR_MAX = 12
+
+        def passed(self):
+            return (self.problem is None and
+                    self.attitude_error <= self.ATTITUDE_ERROR_MAX and
+                    self.exit_error <= self.ATTITUDE_ERROR_MAX and
+                    self.line_error <= self.LINE_ERROR_MAX)
+
+        def summary(self):
+            return ("%s att=%.0f line=%.0f exit=%.0f nz=%.1f..%.1f Vmin=%.0f alt=%.0f..%.0f%s" %
+                    ("PASS" if self.passed() else "FAIL",
+                     self.attitude_error, self.line_error, self.exit_error,
+                     self.nz_min, self.nz_max, self.airspeed_min, self.alt_min, self.alt_max,
+                     "" if self.problem is None else " (%s)" % self.problem))
+
+    def __init__(self, suite, g_max, g_min, roll_rate_max):
+        self.suite = suite
+        self.g_max = g_max
+        self.g_min = g_min
+        self.roll_rate_max = roll_rate_max
+        self.airspeed_target = 24.0
+        self.dead_zone = suite.get_parameter("RC2_DZ")
+        self.q = None
+        self.vel = (0.0, 0.0, 0.0)
+        self.alt = 0.0
+        self.airspeed = self.airspeed_target
+        self.nz = 1.0
+        self.time = 0.0
+        self.ideal = None
+        self.rows = []
+        self.label = ("", 0)
+        self.rc = {}
+
+    # quaternion helpers, (w, x, y, z), body to earth
+    @staticmethod
+    def qmul(a, b):
+        return (a[0]*b[0] - a[1]*b[1] - a[2]*b[2] - a[3]*b[3],
+                a[0]*b[1] + a[1]*b[0] + a[2]*b[3] - a[3]*b[2],
+                a[0]*b[2] - a[1]*b[3] + a[2]*b[0] + a[3]*b[1],
+                a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0])
+
+    @staticmethod
+    def qconj(a):
+        return (a[0], -a[1], -a[2], -a[3])
+
+    @staticmethod
+    def qaxis(axis, angle_rad):
+        q = [math.cos(angle_rad*0.5), 0.0, 0.0, 0.0]
+        q[1+axis] = math.sin(angle_rad*0.5)
+        return tuple(q)
+
+    @classmethod
+    def qeuler(cls, roll, pitch, yaw):
+        return cls.qmul(cls.qmul(cls.qaxis(2, yaw), cls.qaxis(1, pitch)), cls.qaxis(0, roll))
+
+    @staticmethod
+    def rotvec(q):
+        """rotation vector of a quaternion, radians"""
+        w = q[0]
+        v = q[1:]
+        if w < 0:
+            w = -w
+            v = (-v[0], -v[1], -v[2])
+        n = math.sqrt(v[0]**2 + v[1]**2 + v[2]**2)
+        if n < 1e-9:
+            return (0.0, 0.0, 0.0)
+        angle = 2 * math.atan2(n, w)
+        return (v[0]/n*angle, v[1]/n*angle, v[2]/n*angle)
+
+    @classmethod
+    def error_vec(cls, q_from, q_to):
+        """body frame rotation taking q_from to q_to, degrees"""
+        e = cls.rotvec(cls.qmul(cls.qconj(q_from), q_to))
+        return (math.degrees(e[0]), math.degrees(e[1]), math.degrees(e[2]))
+
+    @staticmethod
+    def nose(q):
+        """earth frame direction of the body X axis"""
+        (w, x, y, z) = q
+        return (1 - 2*(y*y + z*z), 2*(x*y + w*z), 2*(x*z - w*y))
+
+    @staticmethod
+    def up_z(q):
+        """earth frame down component of the body Z axis, positive when upright"""
+        (w, x, y, z) = q
+        return 1 - 2*(x*x + y*y)
+
+    def update(self):
+        """wait for the next attitude"""
+        while True:
+            m = self.suite.mav.recv_match(
+                type=['ATTITUDE', 'GLOBAL_POSITION_INT', 'VFR_HUD', 'SCALED_IMU2'],
+                blocking=True, timeout=5)
+            if m is None:
+                raise NotAchievedException("No telemetry")
+            t = m.get_type()
+            if t == 'GLOBAL_POSITION_INT':
+                self.vel = (m.vx*0.01, m.vy*0.01, m.vz*0.01)
+                self.alt = m.relative_alt*0.001
+            elif t == 'VFR_HUD':
+                self.airspeed = m.airspeed
+            elif t == 'SCALED_IMU2':
+                self.nz = -m.zacc * 0.001
+            else:
+                self.q = self.qeuler(m.roll, m.pitch, m.yaw)
+                self.time = m.time_boot_ms * 0.001
+                return
+
+    def stick_pwm(self, stick):
+        """PWM for a stick position of -1 to 1, allowing for the dead zone"""
+        stick = max(min(stick, 1), -1)
+        if abs(stick) < 0.002:
+            return 1500
+        pwm = self.dead_zone + abs(stick)*(500 - self.dead_zone)
+        return int(1500 + pwm) if stick > 0 else int(1500 - pwm)
+
+    def sticks(self, roll, pitch, yaw, gamma_sin):
+        """set the sticks, -1 to 1. Positive pitch is a pull"""
+        throttle = 0.45 + 0.08*(self.airspeed_target - self.airspeed) + 0.55*gamma_sin
+        rc = {
+            1: self.stick_pwm(roll),
+            2: self.stick_pwm(pitch),
+            3: int(1000 + 1000*max(min(throttle, 1), 0)),
+            4: self.stick_pwm(yaw),
+        }
+        if rc != self.rc:
+            self.rc = rc
+            self.suite.rc_queue.put(rc.copy())
+
+    def pitch_stick(self, rate_dps):
+        """stick for a flight path rate at the current airspeed"""
+        dn = max(self.airspeed, 10.0) * math.radians(rate_dps) / 9.81
+        if dn > 0:
+            return dn / (self.g_max - 1)
+        return dn / (1 - self.g_min)
+
+    def yaw_stick(self, yaw_error_deg):
+        """rudder for a yaw error. Right rudder brings the nose to the right"""
+        if abs(yaw_error_deg) < 3:
+            return 0.0
+        return max(min(yaw_error_deg/15.0, 1), -1)
+
+    def record(self, result, q_ref, stick):
+        v = self.vel
+        self.rows.append((self.time, self.label[0], self.label[1]) + self.q + q_ref + v +
+                         (self.alt, self.airspeed, self.nz) + stick)
+        if result is not None:
+            result.nz_min = min(result.nz_min, self.nz)
+            result.nz_max = max(result.nz_max, self.nz)
+            result.airspeed_min = min(result.airspeed_min, self.airspeed)
+            result.alt_min = min(result.alt_min, self.alt)
+            result.alt_max = max(result.alt_max, self.alt)
+
+    def follow(self, q_ref, result, active=None, active_rate=0, extra_pitch=0, pitch_free=False, yaw_bias=0):
+        """one control step towards q_ref. active is the axis being flown at active_rate (deg/s)"""
+        e = self.error_vec(self.q, q_ref)
+        roll_rate = 0.0
+        pitch_rate = extra_pitch
+        if active == 0:
+            roll_rate = active_rate
+        elif abs(e[0]) > 3:
+            roll_rate = max(min(2.0*e[0], 30), -30)
+        if active == 1:
+            pitch_rate += active_rate
+        elif abs(e[1]) > 8 and not pitch_free:
+            pitch_rate += max(min(1.5*e[1], 15), -15)
+        stick = (roll_rate/self.roll_rate_max, self.pitch_stick(pitch_rate), self.yaw_stick(e[2] + yaw_bias))
+        self.sticks(stick[0], stick[1], stick[2], -self.nose(q_ref)[2])
+        self.record(result, q_ref, stick)
+        return e
+
+    def anchor(self):
+        """start a new ideal attitude, level on the present track, upright or inverted"""
+        heading = math.atan2(self.vel[1], self.vel[0])
+        inverted = self.up_z(self.q) < 0
+        self.ideal = self.qeuler(math.pi if inverted else 0, 0, heading)
+
+    def fly_to_altitude(self, alt, timeout=90):
+        """between figures: climb or descend to alt, then fly level for a moment.
+        The aircraft stays upright or inverted as it is"""
+        while self.q is None or self.alt == 0:
+            self.update()
+        self.anchor()
+        self.label = ("", 0)
+        tstart = self.time
+        settled = None
+        while True:
+            self.update()
+            if self.time - tstart > timeout:
+                raise NotAchievedException("Pilot did not reach altitude %.0f" % alt)
+            speed = max(math.sqrt(sum([x*x for x in self.vel])), 5.0)
+            gamma = math.degrees(math.asin(max(min(-self.vel[2]/speed, 1), -1)))
+            gamma_target = max(min(1.5*(alt - self.alt), 30), -30)
+            rate = max(min(1.5*(gamma_target - gamma), 20), -20)
+            if self.up_z(self.q) < 0:
+                rate = -rate
+            self.follow(self.ideal, None, extra_pitch=rate, pitch_free=True)
+            if abs(alt - self.alt) > 3 or abs(gamma) > 2:
+                settled = None
+            elif settled is None:
+                settled = self.time
+            elif self.time - settled > 2:
+                break
+        self.anchor()
+
+    def fly_line(self, seconds, result):
+        """fly a straight line on the ideal attitude, returns the worst flight path error"""
+        tstart = self.time
+        worst = 0.0
+        ideal_nose = self.nose(self.ideal)
+        while self.time - tstart < seconds:
+            self.update()
+            speed = max(math.sqrt(sum([x*x for x in self.vel])), 5.0)
+            # In knife edge the fuselage carries the load with
+            # sideslip, so the nose has to point above the line. Use
+            # the rudder for the sideways error of the flight path too
+            (w, x, y, z) = self.q
+            body_y = (2*(x*y - w*z), 1 - 2*(x*x + z*z), 2*(y*z + w*x))
+            path_yaw_error = math.degrees(sum([(ideal_nose[i] - self.vel[i]/speed)*body_y[i] for i in range(3)]))
+            self.follow(self.ideal, result, yaw_bias=2*path_yaw_error)
+            if self.time - tstart > 0.7:
+                dot = sum([self.vel[i]*ideal_nose[i] for i in range(3)]) / speed
+                worst = max(worst, math.degrees(math.acos(max(min(dot, 1), -1))))
+        return worst
+
+    def fly_rotation(self, axis, angle_deg, rate_dps, result):
+        """rotate about a body axis (0 roll, 1 pitch) by angle_deg"""
+        q_start = self.ideal
+        progress = 0.0
+        sign = 1 if angle_deg > 0 else -1
+        tstart = self.time
+        timeout = abs(angle_deg)/abs(rate_dps)*3 + 5
+        while True:
+            self.update()
+            rel = self.qmul(self.qconj(q_start), self.q)
+            ang = math.degrees(2*math.atan2(rel[1+axis], rel[0]))
+            # unwrap against the progress so far
+            progress += (ang - progress + 180) % 360 - 180
+            remaining = angle_deg - progress
+            if remaining*sign < 2:
+                break
+            if self.time - tstart > timeout:
+                result.problem = "timeout in %s %d" % ("RP"[axis], angle_deg)
+                break
+            rate = sign * max(min(abs(remaining)*4, abs(rate_dps)), 5)
+            q_ref = self.qmul(q_start, self.qaxis(axis, math.radians(progress)))
+            self.follow(q_ref, result, active=axis, active_rate=rate)
+        self.ideal = self.qmul(q_start, self.qaxis(axis, math.radians(angle_deg)))
+
+    def fly_rolling_arc(self, pitch_deg, roll_deg, radius, result):
+        """pitch the flight path through pitch_deg while rolling through roll_deg"""
+        q_start = self.ideal
+        duration = math.radians(abs(pitch_deg)) * radius / self.airspeed_target
+        path_rate = pitch_deg / duration
+        tstart = self.time
+        while True:
+            self.update()
+            s = (self.time - tstart) / duration
+            if s >= 1:
+                break
+            roll = math.radians(roll_deg*s)
+            q_ref = self.qmul(self.qmul(q_start, self.qaxis(1, math.radians(pitch_deg*s))),
+                              self.qaxis(0, roll))
+            e = self.error_vec(self.q, q_ref)
+            roll_rate = roll_deg/duration + max(min(3.0*e[0], 60), -60)
+            pitch_rate = path_rate*math.cos(roll) + max(min(1.5*e[1], 15), -15)
+            stick = (roll_rate/self.roll_rate_max, self.pitch_stick(pitch_rate), self.yaw_stick(e[2]))
+            self.sticks(stick[0], stick[1], stick[2], -self.nose(q_ref)[2])
+            self.record(result, q_ref, stick)
+        self.ideal = self.qmul(self.qmul(q_start, self.qaxis(1, math.radians(pitch_deg))),
+                               self.qaxis(0, math.radians(roll_deg)))
+
+    def fly_figure(self, name, segments, line_error_max=None):
+        result = self.Result(name, line_error_max)
+        for (i, seg) in enumerate(segments):
+            self.label = (name, i)
+            if result.problem is not None:
+                break
+            if seg[0] == 'L':
+                result.line_error = max(result.line_error, self.fly_line(seg[1], result))
+                continue
+            if seg[0] == 'P':
+                self.fly_rotation(1, seg[1], math.degrees(self.airspeed_target/seg[2]), result)
+            elif seg[0] == 'R':
+                self.fly_rotation(0, seg[1], 120, result)
+            elif seg[0] == 'PR':
+                self.fly_rolling_arc(seg[1], seg[2], seg[3], result)
+            e = self.error_vec(self.q, self.ideal)
+            err = math.sqrt(e[0]**2 + e[1]**2 + e[2]**2)
+            self.suite.progress("P23 %s seg %u %s: error roll=%.0f pitch=%.0f yaw=%.0f alt=%.0f V=%.0f" %
+                                (name, i, str(seg), e[0], e[1], e[2], self.alt, self.airspeed))
+            result.attitude_error = max(result.attitude_error, err)
+            if self.alt < 40:
+                result.problem = "too low"
+        self.label = ("", 0)
+        if result.problem is not None:
+            self.recover()
+            return result
+        # the figure must end level
+        if abs(self.nose(self.ideal)[2]) > 0.05:
+            raise ValueError("Figure %s does not end level" % name)
+        e = self.error_vec(self.q, self.ideal)
+        result.exit_error = math.sqrt(e[0]**2 + e[1]**2 + e[2]**2)
+        return result
+
+    def recover(self):
+        """get back to level flight after a failed figure"""
+        self.suite.progress("P23: recovering")
+        self.suite.change_mode("FBWA")
+        self.suite.set_rc_from_map({1: 1500, 2: 1700, 3: 1800, 4: 1500})
+        self.suite.wait_altitude(140, 400, timeout=120, relative=True)
+        self.suite.set_rc_from_map({2: 1500, 3: 1500})
+        self.suite.wait_level_flight()
+        self.suite.change_mode(27)
+        self.rc = {}
+        self.update()
+
+    def save(self, filename):
+        with open(filename, "w") as f:
+            f.write("t,figure,segment,q0,q1,q2,q3,r0,r1,r2,r3,vn,ve,vd,alt,airspeed,nz,roll_stick,pitch_stick,yaw_stick\n")
+            for row in self.rows:
+                f.write(",".join([str(x) if isinstance(x, (str, int)) else "%.4f" % x for x in row]) + "\n")
+
+
 class AutoTestPlane(vehicle_test_suite.TestSuite):
     @staticmethod
     def get_not_armable_mode_list():
@@ -5997,6 +6348,130 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         self.reboot_sitl()
 
+    def FBWXF3AP23(self):
+        """Fly the F3A P23 schedule in FBWX with a simulated pilot"""
+        # The manoeuvres are those of the scripted aerobatics schedule
+        # AP_Scripting/applets/Aerobatics/FixedWing/Schedules/F3AP23.txt.
+        # Scripted aerobatics bypass the flight mode control laws, so
+        # here a simulated pilot flies the same sequence of pulls,
+        # pushes and rolls with the sticks, in FBWX.
+        #
+        # Segments, in the body frame of the aircraft:
+        #   ('P', degrees, radius)  pitch, positive is a pull
+        #   ('R', degrees)          roll, positive is to the right
+        #   ('L', seconds)          straight line
+        #   ('PR', pitch degrees, roll degrees, radius) rolling arc
+        def half_roll_line(t):
+            return [('L', t), ('R', 180), ('L', t)]
+
+        def quarter_rolls_line():
+            return [('L', 1), ('R', 90), ('L', 0.5), ('R', 90), ('L', 1)]
+
+        # entry altitudes
+        LOW = 120
+        TOP = 320
+        figures = [
+            ("HalfReverseCubanEight", LOW,
+             [('P', 45, 80)] + half_roll_line(2.3) + [('P', 225, 80)]),
+            ("TopHat", LOW,
+             [('P', 90, 40)] + quarter_rolls_line() + [('P', 90, 40)] +
+             half_roll_line(1) + [('P', -90, 40)] + quarter_rolls_line() + [('P', -90, 40)]),
+            ("HalfSquareLoop", LOW,
+             [('P', -90, 40)] + half_roll_line(1.5) + [('P', 90, 40)]),
+            ("Humpty", TOP,
+             [('P', 90, 40), ('L', 0.5), ('R', 360), ('L', 0.5), ('P', 180, 40)] +
+             half_roll_line(1.5) + [('P', -90, 40)]),
+            ("HalfSquareOnCorner", TOP,
+             [('P', -45, 40)] + half_roll_line(1) + [('P', 90, 40)] +
+             half_roll_line(1) + [('P', -45, 40)]),
+            ("45Up", LOW,
+             [('P', -45, 40), ('L', 2), ('R', 540), ('L', 2), ('P', -45, 40)]),
+            ("HalfEightSidedLoop", TOP,
+             [('P', -45, 40), ('L', 1.7), ('P', -45, 40), ('L', 1.7),
+              ('P', -45, 40), ('L', 1.7), ('P', -45, 40)]),
+            ("RollCombination", LOW,
+             [('R', 180), ('L', 0.4), ('R', 180), ('R', -180), ('L', 0.4), ('R', -180)]),
+            ("ImmelmannTurn", LOW,
+             [('P', -180, 100), ('R', 180)]),
+            ("VerticalDownHalfRoll", TOP,
+             [('P', 90, 40)] + half_roll_line(1.3) + [('P', 90, 40)]),
+            ("Humpty2", LOW,
+             [('P', 90, 40)] + half_roll_line(1.5) + [('P', 180, 40)] +
+             half_roll_line(1.5) + [('P', -90, 40)]),
+            ("LaydownLoop", LOW,
+             [('P', -45, 50), ('L', 1.5), ('R', 180), ('R', -180), ('L', 1.5), ('P', 315, 50)] +
+             quarter_rolls_line() + [('P', -90, 50)]),
+            ("HalfSquareLoop2", TOP,
+             [('P', -90, 40)] + half_roll_line(1.5) + [('P', 90, 40)]),
+            ("StallTurnPlaceholder", LOW,
+             [('P', 90, 40), ('L', 1.5), ('R', 90), ('L', 1.5), ('P', -180, 40),
+              ('L', 1.5), ('R', 90), ('L', 1.5), ('P', 90, 40)]),
+            ("FighterTurn", LOW,
+             [('P', 45, 40), ('L', 1.5), ('R', -90), ('L', 1.5), ('P', -180, 40),
+              ('L', 1.5), ('R', 90), ('L', 1.5), ('P', 45, 40)]),
+            ("Triangle", LOW,
+             [('R', 180), ('L', 2), ('P', -135, 40)] + quarter_rolls_line() +
+             [('P', 90, 40)] + quarter_rolls_line() + [('P', -135, 40), ('L', 2), ('R', 180), ('L', 2)]),
+            ("SharksTooth", LOW,
+             [('P', 90, 40)] + half_roll_line(1) + [('P', -135, 40)] +
+             quarter_rolls_line() + [('P', -45, 40)]),
+            ("LoopWithIntegratedRoll", LOW,
+             [('P', -135, 100), ('PR', -90, 180, 100), ('P', 135, 100)]),
+        ]
+        self.customise_SITL_commandline(
+            [],
+            model="plane-3d",
+            defaults_filepath="Tools/autotest/models/plane-3d.parm",
+            wipe=True)
+        g_max = 4.0
+        g_min = -3.0
+        roll_rate_max = 180.0
+        self.set_parameters({
+            "FBWX_AOA_PIN": 3,
+            "FBWX_SSA_PIN": 4,
+            "FBWX_G_MAX": g_max,
+            "FBWX_G_MIN": g_min,
+            "FBWX_RLL_RATE": roll_rate_max,
+            "LOG_FILE_RATEMAX": 0,
+            "TKOFF_ALT": 150,
+            "SIM_SPEEDUP": 2,
+        })
+        pilot = FBWXSimulatedPilot(self, g_max, g_min, roll_rate_max)
+
+        self.wait_ready_to_arm()
+        self.change_mode("TAKEOFF")
+        self.arm_vehicle()
+        self.wait_altitude(140, 160, timeout=120, relative=True)
+        self.change_mode("FBWA")
+        self.set_rc(3, 1500)
+        self.wait_level_flight()
+        self.change_mode(27)
+        for (msg, rate) in ('ATTITUDE', 25), ('GLOBAL_POSITION_INT', 25), ('VFR_HUD', 10), ('SCALED_IMU2', 25):
+            self.set_message_rate_hz(msg, rate)
+
+        # The lines of the fighter turn are flown in knife edge, where
+        # the fuselage carries the weight with 10 to 15 degrees of
+        # sideslip. The pilot does not fully make up for that with the
+        # nose, so the flight path lies further from the line
+        line_error_max = {"FighterTurn": 25}
+
+        results = []
+        for (name, entry_alt, segments) in figures:
+            pilot.fly_to_altitude(entry_alt)
+            result = pilot.fly_figure(name, segments, line_error_max.get(name, None))
+            results.append(result)
+            self.progress("P23 %-24s %s" % (name, result.summary()))
+        self.disarm_vehicle(force=True)
+        pilot.save(os.path.join(self.logs_dir, "fbwx_p23.csv"))
+
+        failed = [r.name for r in results if not r.passed()]
+        self.progress("P23: %u of %u manoeuvres passed" % (len(results) - len(failed), len(results)))
+        for r in results:
+            self.progress("P23 RESULT %-24s %s" % (r.name, r.summary()))
+        self.reboot_sitl()
+        if len(failed):
+            raise NotAchievedException("P23 manoeuvres failed: %s" % ",".join(failed))
+
     def AerobaticsScripting(self):
         '''Fixed Wing Aerobatics'''
         applet_script = "Aerobatics/FixedWing/plane_aerobatics.lua"
@@ -8446,6 +8921,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FBWX,
             self.FBWXLoadFactor,
             self.FBWXSideslip,
+            self.FBWXF3AP23,
         ]
 
     def tests1c(self):
