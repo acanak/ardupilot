@@ -73,6 +73,8 @@ Plane::Plane(const char *frame_str) :
     if (strstr(frame_str, "-tvc")) {
         // thrust vectoring nozzle on outputs 9 (pitch) and 10 (yaw)
         thrust_vectoring = true;
+        // or a left and right pair of pitch nozzles on the same outputs
+        thrust_vector_pair = strstr(frame_str, "-tvcpair") != nullptr;
     }
     if (strstr(frame_str, "-elevrev")) {
         reverse_elevator_rudder = true;
@@ -513,11 +515,21 @@ void Plane::calculate_forces(const struct sitl_input &input, Vector3f &rot_accel
         // it to the right. As with the aerodynamic moments of this
         // model, the moment is used as the angular acceleration
         const float arm = 0.5;
-        const float nozzle_pitch = radians(20) * filtered_servo_angle(input, 8);
-        const float nozzle_yaw = radians(20) * filtered_servo_angle(input, 9);
-        thrust_vec = Vector3f(thrust * cosf(nozzle_pitch) * cosf(nozzle_yaw),
-                              -thrust * sinf(nozzle_yaw),
-                              thrust * sinf(nozzle_pitch));
+        const float nozzle1 = radians(20) * filtered_servo_angle(input, 8);
+        const float nozzle2 = radians(20) * filtered_servo_angle(input, 9);
+        if (thrust_vector_pair) {
+            // left and right nozzles 0.15m either side of the
+            // centreline, each with half of the thrust
+            const float spacing = 0.15;
+            const float left_z = 0.5 * thrust * sinf(nozzle1);
+            const float right_z = 0.5 * thrust * sinf(nozzle2);
+            thrust_vec = Vector3f(0.5 * thrust * (cosf(nozzle1) + cosf(nozzle2)), 0, left_z + right_z);
+            rot_accel.x += spacing * (right_z - left_z);
+        } else {
+            thrust_vec = Vector3f(thrust * cosf(nozzle1) * cosf(nozzle2),
+                                  -thrust * sinf(nozzle2),
+                                  thrust * sinf(nozzle1));
+        }
         rot_accel.y += arm * thrust_vec.z;
         rot_accel.z -= arm * thrust_vec.y;
     }

@@ -104,6 +104,7 @@ protected:
     bool tailsitter;
     bool aerobatic;
     bool thrust_vectoring;
+    bool thrust_vector_pair;
     bool copter_tailsitter;
     bool have_launcher;
     bool have_steering;
