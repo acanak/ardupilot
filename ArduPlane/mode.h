@@ -292,6 +292,8 @@ public:
         AOA_SENSOR       = (1U << 6),   // Angle of attack is from the sensor
         SSA_SENSOR       = (1U << 7),   // Sideslip is from the sensor
         AIR_DATA_FAULT   = (1U << 8),   // An air data sensor disagrees with the AHRS estimate
+        SSA_COMMAND      = (1U << 9),   // Rudder stick is demanding sideslip
+        KNIFE_EDGE       = (1U << 10),  // Sideslip is being demanded to hold the flight path
     };
 
     // angle of attack and sideslip in degrees, from the sensors if
@@ -323,6 +325,12 @@ private:
     // load factor that holds the flight path with a neutral pitch stick
     float neutral_load_factor() const;
 
+    // yaw rate demand for the rudder stick position
+    float yaw_law(float stick, float stab_roll_rate_dps, bool &hold_attitude);
+
+    // sideslip demand which holds the flight path when the wing cannot
+    float knife_edge_sideslip(float dt);
+
 #if HAL_LOGGING_ENABLED
     void write_log(const Vector3f &rate_dem_dps);
     uint32_t last_log_ms;
@@ -338,6 +346,9 @@ private:
     AP_Float nz_p;
     AP_Float nz_i;
     AP_Float turn_comp_angle;
+    AP_Float ssa_max;
+    AP_Float ssa_p;
+    AP_Float knife_edge_gain;
 
     // an analog vane measuring an airflow angle
     struct Vane {
@@ -376,8 +387,17 @@ private:
         bool yaw;
     } surfaces;
 
+    // sideslip control state
+    struct {
+        float demand;       // demanded sideslip, deg
+        float knife_edge;   // part of the demand which is holding the flight path, deg
+    } ssa;
+
     // attitude target
     Quaternion target_q;
+
+    // bank angle held when the roll axis is held
+    float roll_hold_rad;
 
     // true if there was stick input on the axis in the last loop
     bool stick_active_last[3];

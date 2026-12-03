@@ -145,6 +145,31 @@ const AP_Param::GroupInfo ModeFBWX::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("SSA_SCALE", 16, ModeFBWX, air_data.ssa.scale, 20),
 
+    // @Param: SSA_MAX
+    // @DisplayName: FBWX maximum sideslip
+    // @Description: Sideslip demanded at full rudder stick deflection. Sideslip is only demanded when the rudder is under yaw rate control, which needs a yaw surface, YAW_RATE_ENABLE set and FBWX_YAW_RATE above zero. A value of zero gives yaw rate demand from the rudder stick at all airspeeds.
+    // @Units: deg
+    // @Range: 0 45
+    // @Increment: 1
+    // @User: Standard
+    AP_GROUPINFO("SSA_MAX", 17, ModeFBWX, ssa_max, 15),
+
+    // @Param: SSA_P
+    // @DisplayName: FBWX sideslip proportional gain
+    // @Description: Yaw rate demanded per degree of sideslip error. This is added to the yaw rate that keeps sideslip constant.
+    // @Range: 0 10
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("SSA_P", 18, ModeFBWX, ssa_p, 2),
+
+    // @Param: KE_GAIN
+    // @DisplayName: FBWX knife edge gain
+    // @Description: When banked beyond FBWX_TCOMP_ANG the wing cannot hold the flight path, so sideslip is demanded to hold it with the side force from the fuselage. This is the rate of change of that sideslip demand per m/s/s of vertical acceleration. A value of zero disables it.
+    // @Range: 0 20
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("KE_GAIN", 19, ModeFBWX, knife_edge_gain, 3),
+
     AP_GROUPEND
 };
 
@@ -217,6 +242,10 @@ bool ModeFBWX::_enter()
     nz.integrator = 0;
     nz.blend = 0;
     nz.accel_xy.zero();
+
+    ssa.demand = 0;
+    ssa.knife_edge = 0;
+    roll_hold_rad = ahrs.get_roll_rad();
 
     return true;
 }
@@ -414,6 +443,88 @@ bool ModeFBWX::yaw_rate_control() const
     return surfaces.yaw && is_positive(yaw_rate_max.get()) && plane.yawController.rate_control_enabled();
 }
 
+/*
+  Sideslip demand in degrees which holds the flight path when the
+  wing cannot. Between FBWX_TCOMP_ANG of bank and knife edge the load
+  factor from the wing is reduced, the rest of the vertical force
+  needed for zero vertical acceleration is taken from the side force
+  on the fuselage, by integrating the error in that side force into a
+  sideslip demand.
+ */
+float ModeFBWX::knife_edge_sideslip(float dt)
+{
+    const float cos_pitch = ahrs.cos_pitch();
+    const float cos_roll = ahrs.cos_roll();
+    const float sin_roll = ahrs.sin_roll();
+    const float cos_comp = cosf(radians(constrain_float(turn_comp_angle.get(), 0, 75)));
+
+    // how much of the load has been taken off the wing
+    const float weight = 1 - fabsf(cos_roll) / cos_comp;
+
+    if (!is_positive(weight) || !is_positive(knife_edge_gain.get()) || cos_pitch < 0.5f || fabsf(sin_roll) < 0.25f) {
+        // decay over half a second
+        ssa.knife_edge *= 1 - constrain_float(dt / 0.5f, 0, 1);
+        return ssa.knife_edge;
+    }
+    flags |= uint16_t(Flag::KNIFE_EDGE);
+
+    // side force needed for zero vertical acceleration given what
+    // the forces along the body X and Z axes provide
+    const float accel_z = -nz.measured * GRAVITY_MSS;
+    const float accel_y_needed = (-GRAVITY_MSS + ahrs.sin_pitch() * nz.accel_xy.x - cos_roll * cos_pitch * accel_z) / (sin_roll * cos_pitch);
+
+    // positive sideslip gives a force along negative body Y
+    const float limit = MAX(ssa_max.get(), 0);
+    ssa.knife_edge -= (accel_y_needed - nz.accel_xy.y) * knife_edge_gain.get() * dt;
+    ssa.knife_edge = constrain_float(ssa.knife_edge, -limit, limit);
+
+    return ssa.knife_edge;
+}
+
+/*
+  Return the yaw rate demand in deg/s for the rudder stick position,
+  which is -1 to 1 with right rudder positive.
+
+  When there is enough airspeed the stick demands sideslip, with zero
+  sideslip for a neutral stick. Otherwise it demands yaw rate.
+  stab_roll_rate_dps is the demanded roll rate about the velocity
+  vector. hold_attitude is set if yaw attitude should be held when
+  the returned demand is zero.
+ */
+float ModeFBWX::yaw_law(float stick, float stab_roll_rate_dps, bool &hold_attitude)
+{
+    float eas;
+    if (!is_positive(ssa_max.get()) ||
+        !ahrs.airspeed_EAS(eas) ||
+        eas < plane.aparm.airspeed_min) {
+        ssa.demand = 0;
+        ssa.knife_edge = 0;
+        hold_attitude = true;
+        return stick * yaw_rate_max.get();
+    }
+    hold_attitude = false;
+    flags |= uint16_t(Flag::SSA_COMMAND);
+
+    // right rudder puts the nose to the right of the airflow, which
+    // is negative sideslip
+    const float limit = ssa_max.get();
+    ssa.demand = constrain_float(-stick * limit + knife_edge_sideslip(plane.G_Dt), -limit, limit);
+
+    // yaw rate which keeps sideslip constant. This comes from the
+    // body Y axis equation of motion, v_dot = a_y + g.cos(pitch).sin(roll) - r.u + p.w
+    const float tas = MAX(eas * ahrs.get_EAS2TAS(), MAX(plane.aparm.airspeed_min, 1));
+    float rate_dps = degrees((nz.accel_xy.y + GRAVITY_MSS * ahrs.cos_pitch() * ahrs.sin_roll()) / tas);
+
+    // rolling about the velocity vector needs a yaw rate in
+    // proportion to angle of attack
+    rate_dps += stab_roll_rate_dps * sinf(radians(get_aoa_deg()));
+
+    // positive sideslip is reduced by yawing to the right
+    rate_dps += (get_ssa_deg() - ssa.demand) * ssa_p.get();
+
+    return constrain_float(rate_dps, -yaw_rate_max.get(), yaw_rate_max.get());
+}
+
 void ModeFBWX::run()
 {
     output_pilot_throttle();
@@ -430,20 +541,27 @@ void ModeFBWX::run()
     flags = 0;
     update_air_data();
 
+    // the roll stick demands roll rate about the velocity vector,
+    // which keeps sideslip from building up when rolling at angle of
+    // attack. The yaw law provides the yaw rate that goes with it
+    const float stab_roll_rate_dps = float(plane.roll_in_expo(true) / SERVO_MAX) * rate_max_dps.x;
+
     // demanded body rates, deg/s
     bool hold_pitch;
-    const Vector3f law_rate_dps {
-        float(plane.roll_in_expo(true) / SERVO_MAX) * rate_max_dps.x,
-        pitch_law(plane.pitch_in_expo(true) / SERVO_MAX, hold_pitch),
-        float(plane.rudder_in_expo(true) / SERVO_MAX) * rate_max_dps.z
-    };
+    bool hold_yaw = true;
+    Vector3f law_rate_dps;
+    law_rate_dps.x = stab_roll_rate_dps * cosf(radians(get_aoa_deg()));
+    law_rate_dps.y = pitch_law(plane.pitch_in_expo(true) / SERVO_MAX, hold_pitch);
+    if (use_yaw_rate) {
+        law_rate_dps.z = yaw_law(plane.rudder_in_expo(true) / SERVO_MAX, stab_roll_rate_dps, hold_yaw);
+    }
 
     // attitude is held on an axis when its control law allows it and
     // there is no demand
     const bool hold[3] {
         is_zero(law_rate_dps.x),
         hold_pitch && is_zero(law_rate_dps.y),
-        is_zero(law_rate_dps.z)
+        hold_yaw && is_zero(law_rate_dps.z)
     };
 
     const Vector3f rate_dem_dps = attitude_hold_rates(law_rate_dps, rate_max_dps, hold);
@@ -510,24 +628,39 @@ Vector3f ModeFBWX::attitude_hold_rates(const Vector3f &rate_dem_dps, const Vecto
         target_q = ahrs_q;
     }
 
+    // Holding roll about the body X axis lets the bank angle drift
+    // in a climbing or descending turn. Unless the pitch attitude is
+    // steep hold the bank angle instead
+    const bool hold_bank = hold[0] && !stick_active_last[0] && ahrs.cos_pitch() > 0.5f;
+    if (hold_bank) {
+        target_q.from_euler(roll_hold_rad, target_q.get_euler_pitch(), target_q.get_euler_yaw());
+    }
+
     // attitude error as a rotation vector in body frame
     Vector3f error_rad;
     (ahrs_q.inverse() * target_q).to_axis_angle(error_rad);
 
-    // limit the error on each axis. On the loop where a hold starts
-    // the error is removed completely, so that the attitude held is
-    // the one at that moment
+    // Limit the error on each axis. An axis which is not held has
+    // its error removed completely, so the target follows the
+    // vehicle and the attitude held is the one when the hold starts.
+    // An error left on an axis which is not held would also couple
+    // into the axes which are.
     const float limit_s = constrain_float(hold_time_const.get(), 0.05f, 1.0f);
     Vector3f limited_rad;
     for (uint8_t i=0; i<3; i++) {
         float limit_rad = radians(rate_max_dps[i]) * limit_s;
-        if (!stick_active[i] && stick_active_last[i]) {
+        if (stick_active[i] || stick_active_last[i]) {
             limit_rad = 0;
         }
         limited_rad[i] = constrain_float(error_rad[i], -limit_rad, limit_rad);
     }
     target_q.rotate_fast(limited_rad - error_rad);
     target_q.normalize();
+
+    if (!hold_bank || !is_equal(limited_rad.x, error_rad.x)) {
+        // not holding bank angle, or the roll error was limited
+        roll_hold_rad = target_q.get_euler_roll();
+    }
 
     memcpy(stick_active_last, stick_active, sizeof(stick_active_last));
 
@@ -576,15 +709,16 @@ void ModeFBWX::write_log(const Vector3f &rate_dem_dps)
 // @Field: NzD: demanded normal load factor
 // @Field: Nz: measured normal load factor, positive up
 // @Field: AoA: angle of attack
+// @Field: SSAD: demanded sideslip angle
 // @Field: SSA: sideslip angle
 // @Field: W: pitch stick blend, 0 for pitch rate demand and 1 for load factor demand
 // @Field: Flg: control law state
 // @FieldBitmaskEnum: Flg: ModeFBWX::Flag
     AP::logger().WriteStreaming("FBWX",
-                                "TimeUS,RDes,R,PDes,P,YDes,Y,NzD,Nz,AoA,SSA,W,Flg",
-                                "skkkkkk--dd--",
-                                "F------------",
-                                "QfffffffffffH",
+                                "TimeUS,RDes,R,PDes,P,YDes,Y,NzD,Nz,AoA,SSAD,SSA,W,Flg",
+                                "skkkkkk--ddd--",
+                                "F-------------",
+                                "QffffffffffffH",
                                 AP_HAL::micros64(),
                                 rate_dem_dps.x,
                                 degrees(gyro.x),
@@ -595,6 +729,7 @@ void ModeFBWX::write_log(const Vector3f &rate_dem_dps)
                                 nz.demand,
                                 nz.measured,
                                 air_data.aoa.angle_deg,
+                                ssa.demand,
                                 air_data.ssa.angle_deg,
                                 nz.blend,
                                 flags);
