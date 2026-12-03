@@ -7339,6 +7339,102 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             if results["step level-fbwa %s" % direction]["g"] < results["blend level-fbwa %s" % direction]["g"] + 0.1:
                 raise NotAchievedException("The blend made no difference, %s" % direction)
 
+    def FlightProfilesSafety(self):
+        """Test that a flight profile change waits until the aircraft is under control"""
+        FBWX = 27
+        PROFILE_SWITCH = 187
+        USE_RATES = 1 << 2
+        self.set_parameters({
+            "PRF_ENABLE": 1,
+            "RC9_OPTION": PROFILE_SWITCH,
+            "FBWX_RLL_RATE": 100,
+            "FBWX_AOA_PIN": 3,
+            "FBWX_SSA_PIN": 4,
+            "FBWX_OPTIONS": 0,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.set_rc(9, 1000)
+        self.reboot_sitl()
+        self.set_parameters({
+            "PRF1_USE": USE_RATES,
+            "PRF1_RLL_RATE": 60,
+        })
+
+        self.start_subtest("Transmitter tuning works on the base values")
+        self.set_rc(9, 1500)
+        self.wait_parameter_value("FBWX_RLL_RATE", 60)
+        self.set_parameter("TUNE_PARAM", 50)
+        self.wait_parameter_value("FBWX_RLL_RATE", 100)
+        self.set_parameter("TUNE_PARAM", 0)
+        self.wait_parameter_value("FBWX_RLL_RATE", 60)
+        self.set_rc(9, 1000)
+
+        self.takeoff(alt=300, mode='FBWA')
+        self.set_rc(3, 1700)
+        self.wait_level_flight()
+        self.change_mode(FBWX)
+        self.delay_sim_time(5)
+        self.context_collect('STATUSTEXT')
+
+        self.start_subtest("A profile change waits for the end of a departure")
+        # as in FBWXDeparture, move the limits to make a departure
+        self.set_parameters({
+            "FBWX_AOA_MAX": 40,
+            "FBWX_AOA_MIN": 20,
+        })
+        self.wait_statustext("FBWX: departure, recovering", check_context=True, timeout=10)
+        self.set_rc(9, 1500)
+        self.wait_statustext("Profile 1 waiting", check_context=True, timeout=5)
+        self.assert_parameter_value("FBWX_RLL_RATE", 100)
+        self.set_parameters({
+            "FBWX_AOA_MAX": 40,
+            "FBWX_AOA_MIN": -8,
+        })
+        self.wait_statustext("FBWX: recovered", check_context=True, timeout=10)
+        self.wait_parameter_value("FBWX_RLL_RATE", 60)
+        self.set_rc(9, 1000)
+        self.wait_parameter_value("FBWX_RLL_RATE", 100)
+
+        self.start_subtest("A profile change is dropped if the AHRS stays unhealthy")
+        self.change_mode('FBWA')
+        self.wait_level_flight(timeout=60)
+        # an external AHRS which is not there is never healthy
+        self.set_parameter("AHRS_EKF_TYPE", 11)
+        self.delay_sim_time(3)
+        self.context_clear_collection('STATUSTEXT')
+        self.set_rc(9, 1500)
+        self.wait_statustext("Profile 1 waiting", check_context=True, timeout=5)
+        self.wait_statustext("Profile 1 dropped", check_context=True, timeout=10)
+        self.set_parameter("AHRS_EKF_TYPE", 3)
+        self.delay_sim_time(5)
+        self.assert_parameter_value("FBWX_RLL_RATE", 100)
+        self.start_subtest("Selecting the profile again takes it into use")
+        self.set_rc(9, 1000)
+        self.delay_sim_time(1)
+        self.set_rc(9, 1500)
+        self.wait_parameter_value("FBWX_RLL_RATE", 60)
+
+        self.start_subtest("A radio failsafe goes to the profile of the automatic modes")
+        self.set_parameter("SIM_RC_FAIL", 1)
+        self.wait_mode('CIRCLE', timeout=30)
+        self.wait_parameter_value("FBWX_RLL_RATE", 100)
+        self.set_parameter("SIM_RC_FAIL", 0)
+        self.wait_mode('FBWA', timeout=30)
+        self.wait_parameter_value("FBWX_RLL_RATE", 60)
+
+        self.fly_home_land_and_disarm()
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        dropped = False
+        while True:
+            m = dfreader.recv_match(type='PRF')
+            if m is None:
+                break
+            if m.To == 1 and m.Ok == 2:
+                dropped = True
+        if not dropped:
+            raise NotAchievedException("Dropped profile change not logged")
+
     def FBWXAxialRoll(self):
         """Test FBWX holding the nose on its line in a fast roll"""
         FBWX = 27
@@ -10081,6 +10177,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FlightProfiles,
             self.FlightProfilesServos,
             self.FlightProfilesBlend,
+            self.FlightProfilesSafety,
         ]
 
     def tests1c(self):
