@@ -341,8 +341,10 @@ void ModeFBWX::output_thrust_vector(float roll_out, float pitch_out, float yaw_o
 
     SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_pitch, pitch);
     SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_yaw, yaw);
-    SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_left, pitch + roll);
-    SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_right, pitch - roll);
+    // as with elevons, the left nozzle moves in the nose down
+    // direction for a roll to the right
+    SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_left, pitch - roll);
+    SRV_Channels::set_output_scaled(SRV_Channel::k_thrust_vector_right, pitch + roll);
 }
 
 /*
