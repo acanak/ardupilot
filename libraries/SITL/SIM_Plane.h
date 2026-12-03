@@ -103,6 +103,7 @@ protected:
     bool ice_engine;
     bool tailsitter;
     bool aerobatic;
+    bool thrust_vectoring;
     bool copter_tailsitter;
     bool have_launcher;
     bool have_steering;

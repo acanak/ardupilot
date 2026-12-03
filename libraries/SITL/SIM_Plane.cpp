@@ -70,6 +70,10 @@ Plane::Plane(const char *frame_str) :
     } else if (strstr(frame_str, "-redundant")) {
         redundant = true;
     }
+    if (strstr(frame_str, "-tvc")) {
+        // thrust vectoring nozzle on outputs 9 (pitch) and 10 (yaw)
+        thrust_vectoring = true;
+    }
     if (strstr(frame_str, "-elevrev")) {
         reverse_elevator_rudder = true;
     }
@@ -501,7 +505,24 @@ void Plane::calculate_forces(const struct sitl_input &input, Vector3f &rot_accel
     // scale thrust to newtons
     thrust *= thrust_scale;
 
-    accel_body = Vector3f(thrust, 0, 0) + force;
+    Vector3f thrust_vec {thrust, 0, 0};
+    if (thrust_vectoring) {
+        // The nozzle is half a metre behind the centre of gravity
+        // and deflects the thrust by up to 20 degrees. A positive
+        // pitch output raises the nose, a positive yaw output moves
+        // it to the right. As with the aerodynamic moments of this
+        // model, the moment is used as the angular acceleration
+        const float arm = 0.5;
+        const float nozzle_pitch = radians(20) * filtered_servo_angle(input, 8);
+        const float nozzle_yaw = radians(20) * filtered_servo_angle(input, 9);
+        thrust_vec = Vector3f(thrust * cosf(nozzle_pitch) * cosf(nozzle_yaw),
+                              -thrust * sinf(nozzle_yaw),
+                              thrust * sinf(nozzle_pitch));
+        rot_accel.y += arm * thrust_vec.z;
+        rot_accel.z -= arm * thrust_vec.y;
+    }
+
+    accel_body = thrust_vec + force;
     accel_body /= mass;
 
     // add some noise
