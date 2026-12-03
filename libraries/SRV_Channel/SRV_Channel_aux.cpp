@@ -200,6 +200,12 @@ void SRV_Channel::aux_servo_function_setup(void)
         // fixed wing throttle
         set_range(100);
         break;
+    case k_thrust_vector_pitch:
+    case k_thrust_vector_yaw:
+    case k_thrust_vector_left:
+    case k_thrust_vector_right:
+        set_angle(4500);
+        break;
     case k_cam_zoom:
     case k_cam_focus:
     case k_lights1:
