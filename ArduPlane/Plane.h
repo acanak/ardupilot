@@ -177,6 +177,9 @@ public:
 #if MODE_AUTOLAND_ENABLED
     friend class ModeAutoLand;
 #endif
+#if MODE_FBWX_ENABLED
+    friend class ModeFBWX;
+#endif
 #if AP_EXTERNAL_CONTROL_ENABLED
     friend class AP_ExternalControl_Plane;
 #endif
@@ -331,6 +334,9 @@ private:
     ModeTakeoff mode_takeoff;
 #if MODE_AUTOLAND_ENABLED
     ModeAutoLand mode_autoland;
+#endif
+#if MODE_FBWX_ENABLED
+    ModeFBWX mode_fbwx;
 #endif
 #if HAL_SOARING_ENABLED
     ModeThermal mode_thermal;

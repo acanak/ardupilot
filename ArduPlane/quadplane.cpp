@@ -1770,6 +1770,9 @@ void QuadPlane::update(void)
         // for assistance needed
         if (plane.control_mode == &plane.mode_manual ||
             plane.control_mode == &plane.mode_acro ||
+#if MODE_FBWX_ENABLED
+            plane.control_mode == &plane.mode_fbwx ||
+#endif
             plane.control_mode == &plane.mode_training) {
             // in manual modes quad motors are always off
             if (!tailsitter.enabled()) {

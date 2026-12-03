@@ -30,6 +30,9 @@ void GCS_Plane::update_vehicle_sensor_status_flags(void)
 #if HAL_QUADPLANE_ENABLED
     case Mode::Number::QACRO:
 #endif
+#if MODE_FBWX_ENABLED
+    case Mode::Number::FBWX:
+#endif
         rate_controlled = true;
         break;
 

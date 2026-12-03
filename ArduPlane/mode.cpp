@@ -330,6 +330,9 @@ bool Mode::use_throttle_limits() const
     if (this == &plane.mode_stabilize ||
         this == &plane.mode_training ||
         this == &plane.mode_acro ||
+#if MODE_FBWX_ENABLED
+        this == &plane.mode_fbwx ||
+#endif
         this == &plane.mode_fbwa ||
         this == &plane.mode_autotune) {
         // a manual throttle mode
@@ -362,6 +365,9 @@ bool Mode::use_battery_compensation() const
     if (this == &plane.mode_stabilize ||
         this == &plane.mode_training ||
         this == &plane.mode_acro ||
+#if MODE_FBWX_ENABLED
+        this == &plane.mode_fbwx ||
+#endif
         this == &plane.mode_fbwa ||
         this == &plane.mode_autotune) {
         // a manual throttle mode

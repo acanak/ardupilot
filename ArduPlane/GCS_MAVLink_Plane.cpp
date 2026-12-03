@@ -30,6 +30,9 @@ uint8_t GCS_MAVLINK_Plane::base_mode() const
     case Mode::Number::MANUAL:
     case Mode::Number::TRAINING:
     case Mode::Number::ACRO:
+#if MODE_FBWX_ENABLED
+    case Mode::Number::FBWX:
+#endif
 #if HAL_QUADPLANE_ENABLED
     case Mode::Number::QACRO:
         _base_mode = MAV_MODE_FLAG_MANUAL_INPUT_ENABLED;
@@ -1332,6 +1335,9 @@ uint8_t GCS_MAVLINK_Plane::send_available_mode(uint8_t index) const
 #endif
 #if MODE_AUTOLAND_ENABLED
         &plane.mode_autoland,
+#endif
+#if MODE_FBWX_ENABLED
+        &plane.mode_fbwx,
 #endif
     };
 

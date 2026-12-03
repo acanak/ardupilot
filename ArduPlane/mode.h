@@ -21,6 +21,10 @@
 #define MODE_AUTOLAND_ENABLED 1
 #endif
 
+#ifndef MODE_FBWX_ENABLED
+#define MODE_FBWX_ENABLED (HAL_PROGRAM_SIZE_LIMIT_KB > 1024)
+#endif
+
 #include <AP_Quicktune/AP_Quicktune.h>
 
 class AC_PosControl;
@@ -69,6 +73,9 @@ public:
 #endif
 #if MODE_AUTOLAND_ENABLED
         AUTOLAND      = 26,
+#endif
+#if MODE_FBWX_ENABLED
+        FBWX          = 27,
 #endif
 
     // Mode number 30 reserved for "offboard" for external/lua control.
@@ -251,6 +258,79 @@ protected:
 
     bool _enter() override;
 };
+
+#if MODE_FBWX_ENABLED
+/*
+  manoeuvre demand fly-by-wire mode. The pilot commands the
+  manoeuvre, the mode works out the surface demands to fly it
+ */
+class ModeFBWX : public Mode
+{
+public:
+    ModeFBWX();
+
+    Mode::Number mode_number() const override { return Mode::Number::FBWX; }
+    const char *name() const override { return "FBWX"; }
+    const char *name4() const override { return "FBWX"; }
+
+    // methods that affect movement of the vehicle in this mode
+    void update() override;
+
+    void run() override;
+
+    // var_info for holding parameter information
+    static const struct AP_Param::GroupInfo var_info[];
+
+    // control law state, logged in FBWX.Flg
+    enum class Flag : uint16_t {
+        HOLD_ROLL        = (1U << 0),   // Roll attitude held, no roll stick input
+        HOLD_PITCH       = (1U << 1),   // Pitch attitude held, no pitch stick input
+        HOLD_YAW         = (1U << 2),   // Yaw attitude held, no rudder stick input
+        YAW_RATE_CONTROL = (1U << 3),   // Rudder is under closed loop yaw rate control
+    };
+
+protected:
+
+    bool _enter() override;
+
+private:
+
+    // work out which control axes have a surface assigned
+    void update_surfaces();
+
+    // true if rudder is under closed loop yaw rate control
+    bool yaw_rate_control() const;
+
+    // maintain the attitude target and return the body rates to track it
+    Vector3f attitude_hold_rates(const Vector3f &pilot_rate_dps, const Vector3f &rate_max_dps);
+
+#if HAL_LOGGING_ENABLED
+    void write_log(const Vector3f &rate_dem_dps);
+    uint32_t last_log_ms;
+#endif
+
+    AP_Float roll_rate_max;
+    AP_Float pitch_rate_max;
+    AP_Float yaw_rate_max;
+    AP_Float hold_time_const;
+
+    // control axes which have a surface assigned
+    struct {
+        bool roll;
+        bool pitch;
+        bool yaw;
+    } surfaces;
+
+    // attitude target
+    Quaternion target_q;
+
+    // true if there was stick input on the axis in the last loop
+    bool stick_active_last[3];
+
+    // bitmask of Flag
+    uint16_t flags;
+};
+#endif  // MODE_FBWX_ENABLED
 
 class ModeAuto : public Mode
 {

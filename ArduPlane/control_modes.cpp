@@ -88,6 +88,11 @@ Mode *Plane::mode_from_mode_num(const enum Mode::Number num)
         ret = &mode_autoland;
         break;
 #endif //MODE_AUTOLAND_ENABLED
+#if MODE_FBWX_ENABLED
+    case Mode::Number::FBWX:
+        ret = &mode_fbwx;
+        break;
+#endif
     case Mode::Number::THERMAL:
 #if HAL_SOARING_ENABLED
         ret = &mode_thermal;
