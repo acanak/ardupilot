@@ -76,6 +76,10 @@ Plane::Plane(const char *frame_str) :
         // or a left and right pair of pitch nozzles on the same outputs
         thrust_vector_pair = strstr(frame_str, "-tvcpair") != nullptr;
     }
+    if (strstr(frame_str, "-surfaces")) {
+        // each tail half and each flap on its own output
+        split_surfaces = true;
+    }
     if (strstr(frame_str, "-elevrev")) {
         reverse_elevator_rudder = true;
     }
@@ -447,6 +451,28 @@ void Plane::calculate_forces(const struct sitl_input &input, Vector3f &rot_accel
         aileron  = (filtered_servo_angle(input, 0) + filtered_servo_angle(input, 8)) / 2.0;
         elevator = (filtered_servo_angle(input, 1) + filtered_servo_angle(input, 9)) / 2.0;
         rudder   = (filtered_servo_angle(input, 3) + filtered_servo_angle(input, 11)) / 2.0;
+    }
+    if (split_surfaces) {
+        /*
+          the tail halves are on outputs 2 and 5 and the flaps on
+          outputs 6 and 8. Moved together the tail halves are the
+          elevator, moved against each other they roll the aircraft.
+          The flaps use the flaperon convention, the same demand on
+          both outputs rolls the aircraft and opposite demands lower
+          both flaps. Lowered flaps have no effect in this model.
+         */
+        const float tail_left = filtered_servo_angle(input, 1);
+        const float tail_right = filtered_servo_angle(input, 4);
+        const float flap_left = filtered_servo_angle(input, 5);
+        const float flap_right = filtered_servo_angle(input, 7);
+        elevator = (tail_left + tail_right) * 0.5;
+        float tail_roll = (tail_right - tail_left) * 0.25;
+        if (reverse_elevator_rudder) {
+            // both tail servos are reversed
+            elevator = -elevator;
+            tail_roll = -tail_roll;
+        }
+        aileron += tail_roll + (flap_left + flap_right) * 0.25;
     }
     //printf("Aileron: %.1f elevator: %.1f rudder: %.1f\n", aileron, elevator, rudder);
 
