@@ -9,10 +9,13 @@ sorti bazlı uçuş test kartları.
 > - Varsayılan parametreler ve bu belgedeki başlangıç değerleri yalnızca SITL
 >   uçak modellerinde doğrulanmıştır. Gerçek bir uçakta doğrulanmamıştır;
 >   başlangıç noktası olarak alın, sonuç olarak değil.
-> - Şu fonksiyonlar SITL'de **test edilmemiştir**: departure algılama/kurtarma,
->   AHRS failsafe (FBWA'ya geçiş), V-kuyruk tahsisi, sol/sağ nozzle çifti,
->   yaw nozzle'ı. Bunları uçuşta ilk kez deneyeceksiniz; ilgili test noktaları
->   aşağıda "ilk kez" olarak işaretlidir.
+> - Departure **mantığı** SITL'de test edilmiştir (algılama, roll girdisinin
+>   yok sayılması, limit içine dönünce kurtarma), ancak SITL uçak modeli
+>   gerçek bir departure/spin üretmez; test, limitler kaydırılarak yapılmıştır.
+>   Gerçek bir departure'dan kurtarma uçuşta ilk kez denenecektir; ilgili test
+>   noktası aşağıda "ilk kez" olarak işaretlidir.
+> - SITL nozzle modeli basittir ve nozzle çiftli uçakta hava hızı yokken yaw
+>   kontrolü yoktur (yaw nozzle'ı veya pervane akışında rudder gerekir).
 > - Belgedeki irtifa, hız ve tolerans değerleri öneridir. Kendi uçağınız,
 >   sahanız ve emniyet kurallarınıza göre test sorumlusu tarafından
 >   onaylanmalıdır.
@@ -75,6 +78,9 @@ sideslip komutu, knife-edge tutma ve yaw nozzle'ı devre dışı kalır; rudder
      192/193 ThrustVectorLeft/Right çifti.
    - FBWX'te burnu elle aşağı itin → nozzle, itkiyi burnu **kaldıracak** yönde
      saptırmalı (elevatörle aynı yönde tepki). Ters ise `SERVOn_REVERSED`.
+   - Nozzle çiftinde sağ kanadı elle aşağı yatırın → sol nozzle burun yukarı,
+     sağ nozzle burun aşağı yönde sapmalı (uçağı sola yatırarak düzeltir;
+     elevonlarla aynı mantık).
    - İlk uçuşlarda `FBWX_TVC_GAIN = 0` (nozzle ortada).
 5. **Show anahtarı (kullanılacaksa).** `FBWX_SHOW_CH` kanalı 1800 PWM üstünde
    show alt modunu seçer. İlk sortilerde `FBWX_SHOW_CH = 0` bırakın.
@@ -325,10 +331,10 @@ Konfigürasyon: AoA sensörü kalibre, `AOA_MAX/MIN` ölçülen stall'a göre.
 | 4.8 | Aşırı hız | Sığ dalışta `AIRSPEED_MAX`'a yaklaş | Gaz kısılır, burun kalkar; hız ≤ 1.1 × `AIRSPEED_MAX` | |
 | 4.9 | Show alt modu | Show kanalı açık, yavaş tam çekiş | AoA ≤ `AOA_SHOW` + 2°; `SHOW` bayrağı | |
 | 4.10 | Show'dan çıkış | Yüksek AoA'da show kapat | Burun `AOA_MAX`'a yumuşak iner | |
-| 4.11 | **İlk kez:** departure kurtarma | Yalnızca test sorumlusu onayıyla; yüksek irtifa | `departure, recovering` → `recovered`; kurtarma irtifa kaybını kaydet | |
-| 4.12 | **İlk kez:** AHRS failsafe | Uçuşta kasıtlı tetiklenmez; yalnızca yerde/benchte | 2 s sonra FBWA | |
+| 4.11 | **İlk kez (gerçek departure):** departure kurtarma | Yalnızca test sorumlusu onayıyla; yüksek irtifa | `departure, recovering` → `recovered`; kurtarma irtifa kaybını kaydet | |
+| 4.12 | AHRS failsafe | Uçuşta kasıtlı tetiklenmez; yalnızca yerde/benchte | 2 s sonra FBWA | |
 
-4.11 SITL'de doğrulanmamıştır. Pilot MANUAL kurtarmaya hazır olmalı; kurtarma
+4.11'in mantığı SITL'de doğrulanmış, gerçek departure dinamiği doğrulanmamıştır. Pilot MANUAL kurtarmaya hazır olmalı; kurtarma
 mantığı beklenildiği gibi davranmazsa hemen MANUAL.
 
 ### Kart 5 — Tahsis ve thrust vectoring (Aşama E)
@@ -336,13 +342,13 @@ mantığı beklenildiği gibi davranmazsa hemen MANUAL.
 | # | Test noktası | Uygulama | Geçme kriteri | G/K |
 |---|---|---|---|---|
 | 5.1 | Elevon/V-kuyruk doyması | Düşük hızda tam roll (veya rudder) + ½ çekiş | `ALLOCATION` bayrağı; pitch rate korunur; roll azalır ama sıfır değil | |
-| 5.2 | **İlk kez (V-kuyruk):** yaw kısma | Tam rudder + çekiş | Pitch korunur | |
+| 5.2 | V-kuyruk: yaw kısma | Tam rudder + çekiş | Pitch korunur | |
 | 5.3 | Nozzle yönü (uçuşta) | `TVC_GAIN = 0.5`, küçük pitch basamakları | Tepki artar, ters değil | |
 | 5.4 | Nozzle ile rate takibi | `TVC_GAIN = 1`, Kart 1.3–1.5 tekrarı | Salınım yok | |
 | 5.5 | Yüksek hız | Seyir üstünde pitch basamağı | Salınım yok; gerekirse `TVC_SPD` | |
 | 5.6 | Yüksek AoA / düşük hız | Show modunda yavaş uçuş | Nozzle ile pitch otoritesi sürer | |
 | 5.7 | Dik burun tutma | 80° burun yukarı, hız sıfıra, gaz hover | Burun 60° üstünde tutulur | |
-| 5.8 | **İlk kez:** yaw nozzle'ı / nozzle çifti | Küçük rudder (veya roll) girdileri, düşük hız | Doğru yönde tepki | |
+| 5.8 | Yaw nozzle'ı / nozzle çifti | Küçük rudder (veya roll) girdileri, düşük hız | Doğru yönde tepki | |
 | 5.9 | Moddan çıkış | FBWA | Nozzle ortalanır | |
 
 ### Kart 6 — Gösteri manevraları
