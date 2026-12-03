@@ -104,7 +104,7 @@ Başlangıç parametreleri:
 | `FBWX_KE_GAIN` | 0 | Knife-edge tutma kapalı |
 | `FBWX_TVC_GAIN` | 0 | Nozzle ortada |
 | `FBWX_HOLD_TC` | 0.2 | Varsayılan |
-| `FBWX_OPTIONS` | 7 | Tüm korumalar açık |
+| `FBWX_OPTIONS` | 7 | Tüm korumalar açık (eksenel roll kapalı) |
 
 Ne aranır (log `FBWX`): `RDes`↔`R` ve `PDes`↔`P` örtüşmeli; çubuk bırakılınca
 `HOLD_ROLL`/`HOLD_PITCH` bayrakları gelmeli ve tutum sabit kalmalı.
@@ -142,6 +142,19 @@ Ne aranır: `NzD`↔`Nz` örtüşmeli. Nötr çubukta uçak uçuş yolunu tutar;
 
 Sonra `FBWX_G_MAX`/`G_MIN`'i **yapısal limitin altında** kalan hedef değerlere
 çıkarın. `G_LIMIT` bayrağı talebin sınıra dayandığını gösterir.
+
+**Sabit yarıçaplı loop (isteğe bağlı): `FBWX_RAD_SPD`.** Varsayılan 0'da çubuk
+hızdan bağımsız yük faktörü ister; sabit çubukla loop yuvarlak olmaz, çünkü
+sabit g'de yarıçap hızın karesiyle değişir. `FBWX_RAD_SPD > 0` yapılırsa
+çubuğun eklediği yük faktörü `(hız / RAD_SPD)²` ile ölçeklenir, yani çubuk
+uçuş yolu yarıçapını ister. `RAD_SPD`, tam çubuğun `G_MAX` verdiği hızdır.
+
+- `RAD_SPD`'yi loop'a giriş hızının biraz üstüne ayarlayın. Hız bunun üstüne
+  çıkarsa (loop'un iniş yarısı) talep g limitine dayanır ve yarıçap büyür.
+- Loop tepesindeki hız, `FBWX_XOVER_SPD` harman bölgesinin (geçiş hızının
+  %120'si) üstünde kalmalı; altına düşerse çubuk pitch rate'e döner ve tepe
+  sıkışır. Gerekirse `FBWX_XOVER_SPD`'yi düşürün.
+- Bu modda düşük hızda tam çubuk daha az g verir; çubuk hissi değişir.
 
 #### Aşama C — Koordinasyon, sideslip komutu, knife-edge
 
@@ -193,6 +206,19 @@ Diğer korumalar (`FBWX_OPTIONS` bitleri):
 - bit 1 **Overspeed**: `AIRSPEED_MAX` ile %110'u arasında gaz kısılır ve ufka
   doğru en fazla 1 g eklenir.
 - bit 2 **AHRSFailsafe**: AHRS 2 s sağlıksız kalırsa FBWA'ya geçilir.
+- bit 3 **AxialRoll** (koruma değil, kontrol kanunu seçeneği; **varsayılan
+  kapalı**): roll çubuğu
+  azami roll hızının %30'undan fazlasını isterken ve pitch/rudder çubukları
+  nötrken pitch ve yaw **tutumu** tutulur; uçak kendi ekseni etrafında döner ve
+  hattında kalır (%15–%30 arasında yumuşak geçiş). Kapalıyken nötr pitch çubuğu
+  roll boyunca yük faktörüyle uçuş yolunu tutmaya çalışır ve hızlı roll'da
+  irtifa kaybeder. SITL'de yalnız roll çubuğuyla 2 s'lik roll'da irtifa kaybı
+  yaklaşık yarıya indi (15 m → 8 m). Ancak gövdeye açılı (insidanslı veya
+  kamburlu) kanat, burun sabit tutulunca ters konumda uçağı hattından iter:
+  F3A P23 simülasyonunda bu seçenek açıkken hat hataları arttı (18/18 yerine
+  17/18). Simetrik, sıfır insidanslı kanatlı uçaklarda deneyin; pilot hattı
+  çubukla düzeltiyorsa kapalı bırakın. Ters uçuşta burnun tutulabilmesi için
+  `FBWX_AOA_MIN` kanadın negatif taşıma açısına yer bırakmalıdır.
 
 Departure: AoA limitlerin 10° dışına veya (sideslip sensörü varsa) sideslip
 `SSA_MAX + 20°` üstüne 0.3 s çıkarsa roll ve rudder girdileri sıfırlanır, 1 s limit içinde kalınınca
@@ -278,7 +304,8 @@ Konfigürasyon: Aşama A tablosu. Giriş: H_test, seyir hızı, düz uçuş, FBW
 | 1.4 | Pitch basamağı | ¼ çubuk çek/it, 1 s, bırak | `P` ≈ `PDes`; tutum tutulur | |
 | 1.5 | Yarım ve tam roll çubuğu | ½, sonra tam | Rate orantılı; salınım yok | |
 | 1.6 | 45° yatışta bırakma | Yatır, bırak, 5 s | Yatış açısı tutulur | |
-| 1.7 | Tam aileron roll | Tam çubuk 360° | Eksen düzgün; çıkışta tutum tutulur | |
+| 1.7 | Tam aileron roll | Tam çubuk 360°, pitch/rudder nötr | Eksen düzgün; çıkışta tutum tutulur. İrtifa kaybını kaydedin | |
+| 1.7b | Eksenel roll (isteğe bağlı) | `FBWX_OPTIONS` bit 3 açık, 1.7 tekrarı | `HOLD_PITCH` bayrağı roll boyunca; irtifa kaybı ve hattan sapma 1.7 ile karşılaştırılır | |
 | 1.8 | Hız taraması | 1.3–1.5 yavaş ve hızlı seyirde tekrar | Her hızda benzer tepki | |
 | 1.9 | Moddan çıkış | FBWA, sonra MANUAL | Sıçrama yok | |
 
@@ -296,6 +323,7 @@ Konfigürasyon: `FBWX_XOVER_SPD = 0`, `G_MAX = 3`, `G_MIN = −1`. Giriş: geçi
 | 2.4 | İtiş | ½ çubuk it | `Nz` → `NzD`; `G_MIN` aşılmaz | |
 | 2.5 | Düz dönüş | 45° ve 60° yatış, pitch nötr | İrtifa tutulur (dönüş kompanzasyonu) | |
 | 2.6 | Sabit çubuk loop | Sabit çekişle tam loop | Yarıçap yaklaşık sabit; tepede yumuşak geçiş | |
+| 2.6b | Sabit yarıçap (kullanılacaksa) | `FBWX_RAD_SPD` ayarlı, sabit çubukla loop | 2.6'ya göre daha yuvarlak; çıkış irtifası girişe yakın | |
 | 2.7 | Harman bölgesi | Geçiş hızı civarında yavaşlayıp hızlanırken küçük çubuk girdileri | `W` 0↔1 yumuşak; çubuk hissinde sıçrama yok | |
 | 2.8 | Düşük hız | Geçiş hızının %80'i altında | Çubuk pitch rate verir (`G_COMMAND` yok) | |
 
