@@ -6861,6 +6861,159 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.context_pop()
         self.fly_home_land_and_disarm()
 
+    def FBWXAxialRoll(self):
+        """Test FBWX holding the nose on its line in a fast roll"""
+        FBWX = 27
+        HOLD_PITCH = 1 << 1
+        self.set_parameters({
+            "YAW_RATE_ENABLE": 1,
+            # zero lift is at -4.6 degrees on this wing, inverted
+            # flight needs room below that
+            "FBWX_AOA_MIN": -21,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.takeoff(alt=200, mode='FBWA')
+
+        def roll(name, options):
+            self.start_subtest("Full roll stick for two seconds, %s" % name)
+            self.set_parameter("FBWX_OPTIONS", options)
+            self.change_mode('FBWA')
+            self.set_rc(3, 1700)
+            self.wait_level_flight(timeout=60)
+            self.delay_sim_time(5)
+            self.change_mode(FBWX)
+            self.delay_sim_time(2)
+            self.send_statustext("TEST %s start" % name)
+            self.set_rc(1, 2000)
+            self.delay_sim_time(2)
+            self.send_statustext("TEST %s rolled" % name)
+            self.set_rc(1, 1500)
+            self.delay_sim_time(1)
+            self.send_statustext("TEST %s end" % name)
+
+        roll("axial", 15)
+        roll("flightpath", 7)
+
+        self.change_mode('FBWA')
+        self.delay_sim_time(10)
+        self.disarm_vehicle(force=True)
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        section = None
+        rolling = False
+        altitude = {}
+        held = {}
+        while True:
+            m = dfreader.recv_match(type=['FBWX', 'MSG', 'POS'])
+            if m is None:
+                break
+            t = m.get_type()
+            if t == 'MSG':
+                if "TEST" in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST ")[1][:-6]
+                    rolling = True
+                    altitude[section] = []
+                    held[section] = []
+                elif "TEST" in m.Message and m.Message.endswith(" rolled"):
+                    rolling = False
+                elif "TEST" in m.Message and m.Message.endswith(" end"):
+                    section = None
+            elif section is not None:
+                if t == 'POS':
+                    altitude[section].append(m.Alt)
+                elif rolling and abs(m.RDes) > 90:
+                    held[section].append(m.Flg & HOLD_PITCH)
+        lost = {}
+        for name in "axial", "flightpath":
+            if name not in altitude or len(altitude[name]) < 10 or len(held[name]) < 10:
+                raise NotAchievedException("No log data for %s" % name)
+            lost[name] = altitude[name][0] - min(altitude[name])
+            self.progress("%s: %.0f m lost in the roll" % (name, lost[name]))
+        if not all(held["axial"]):
+            raise NotAchievedException("Pitch attitude not held in the roll")
+        if any(held["flightpath"]):
+            raise NotAchievedException("Pitch attitude held with the option cleared")
+        if lost["axial"] > 15:
+            raise NotAchievedException("Too much height lost in the axial roll")
+
+        self.reboot_sitl()
+
+    def FBWXRadius(self):
+        """Test FBWX pitch stick demanding flight path radius"""
+        FBWX = 27
+        radius_speed = 30.0
+        g_max = 4.0
+        self.set_parameters({
+            "FBWX_RAD_SPD": radius_speed,
+            "FBWX_G_MAX": g_max,
+            # load factor demand at all of the test airspeeds
+            "FBWX_XOVER_SPD": 8,
+            "FBWX_OPTIONS": 0,
+            "LOG_FILE_RATEMAX": 0,
+        })
+        self.takeoff(alt=200, mode='FBWA')
+        stick = 0.5
+
+        def pull(name, throttle):
+            self.start_subtest("Half pitch stick, %s" % name)
+            self.change_mode('FBWA')
+            self.set_rc(3, throttle)
+            self.wait_level_flight(timeout=60)
+            self.delay_sim_time(15)
+            self.change_mode(FBWX)
+            self.delay_sim_time(2)
+            self.send_statustext("TEST %s start" % name)
+            # allow for the deadzone
+            self.set_rc(2, int(1500 - (self.get_parameter("RC2_DZ") + stick * (500 - self.get_parameter("RC2_DZ")))))
+            self.delay_sim_time(0.5)
+            self.send_statustext("TEST %s end" % name)
+            self.set_rc(2, 1500)
+
+        pull("slow", 1300)
+        pull("fast", 1800)
+
+        self.change_mode('FBWA')
+        self.set_rc(3, 1700)
+        self.delay_sim_time(10)
+        self.disarm_vehicle(force=True)
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        section = None
+        demand = {}
+        airspeed = {}
+        while True:
+            m = dfreader.recv_match(type=['FBWX', 'MSG', 'ARSP'])
+            if m is None:
+                break
+            t = m.get_type()
+            if t == 'MSG':
+                if "TEST" in m.Message and m.Message.endswith(" start"):
+                    section = m.Message.split("TEST ")[1][:-6]
+                    demand[section] = []
+                    airspeed[section] = []
+                elif "TEST" in m.Message and m.Message.endswith(" end"):
+                    section = None
+            elif section is not None:
+                if t == 'FBWX':
+                    demand[section].append(m.NzD)
+                elif m.I == 0:
+                    airspeed[section].append(m.Airspeed)
+        added = {}
+        for name in "slow", "fast":
+            if name not in demand or len(demand[name]) < 10 or len(airspeed[name]) < 2:
+                raise NotAchievedException("No log data for %s" % name)
+            speed = airspeed[name][0]
+            # the demand at the start, before the attitude has changed much
+            added[name] = max(demand[name][:len(demand[name])//2]) - 1
+            want = stick * (g_max - 1) * (speed / radius_speed) ** 2
+            self.progress("%s: %.1f m/s, %.2f g added by the stick, want %.2f" % (name, speed, added[name], want))
+            if abs(added[name] - want) > 0.3:
+                raise NotAchievedException("Load factor demand does not go with airspeed squared")
+        if added["fast"] < 1.3 * added["slow"]:
+            raise NotAchievedException("Load factor demand did not rise with airspeed")
+
+        self.reboot_sitl()
+
     def FBWXF3AP23(self):
         """Fly the F3A P23 schedule in FBWX with a simulated pilot"""
         # The manoeuvres are those of the scripted aerobatics schedule
@@ -9440,6 +9593,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.FBWXEnvelope,
             self.FBWXThrustVector,
             self.FBWXAllocationVTail,
+            self.FBWXAxialRoll,
+            self.FBWXRadius,
             self.FBWXDeparture,
             self.FBWXAHRSFailsafe,
             self.FBWXThrustVectorPair,
