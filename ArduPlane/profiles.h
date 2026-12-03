@@ -138,6 +138,10 @@ public:
     // true if the profile in use has changed the setup of a servo output
     bool servos_changed() const { return servos_applied; }
 
+    // move the servo outputs smoothly from the old setup to the new
+    // one, called after the outputs have been calculated
+    void blend_outputs();
+
     // check every profile which is set up, for the arming checks
     bool pre_arm_check(char *failure, uint8_t failure_len) const;
 
@@ -182,6 +186,13 @@ private:
     };
     ServoState *servo_state;
     bool servos_applied;
+
+    // outputs which are moving from the old servo setup to the new
+    // one, and how far the old output was from the new one
+    uint32_t blend_mask;
+    bool blend_capture;
+    int16_t blend_offset[NUM_SERVO_CHANNELS];
+    uint16_t last_pwm[NUM_SERVO_CHANNELS];
     int8_t rejected = -1;
 
     uint8_t current;
@@ -197,6 +208,8 @@ private:
     void start_blend(uint8_t number, Reason reason);
     void write_log(uint8_t from, uint8_t to, Reason reason, bool accepted) const;
     void update_servos();
+    void transfer_integrators();
+    void blend_mixed_outputs();
     const char *check(uint8_t number) const;
 };
 

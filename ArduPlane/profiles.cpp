@@ -468,6 +468,7 @@ void PlaneProfiles::update_servos()
     const PlaneProfile *p = current == 0 ? nullptr : &profile[current-1];
     bool function_changed = false;
     bool any_changed = false;
+    const bool blend = blend_progress < 1;
     for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
         ServoState &s = servo_state[i];
         const PlaneProfileServo *slot = p != nullptr ? p->servo_for(i) : nullptr;
@@ -485,6 +486,12 @@ void PlaneProfiles::update_servos()
             if (!is_equal(value, now)) {
                 s.param[f]->set_float(value, s.type[f]);
                 function_changed |= f == uint8_t(PlaneProfileServo::Field::FUNCTION);
+                if (blend) {
+                    // this output jumps to its new setup, blend_outputs()
+                    // takes the jump out
+                    blend_mask |= 1U << i;
+                    blend_capture = true;
+                }
             }
             s.applied[f] = s.param[f]->cast_to_float(s.type[f]);
         }
@@ -492,6 +499,178 @@ void PlaneProfiles::update_servos()
     servos_applied = any_changed;
     if (function_changed) {
         SRV_Channels::update_aux_servo_function();
+        // an output keeps the scaling of the function it had at
+        // startup, give each output the scaling of its new function
+        for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
+            const SRV_Channel::Function function = SRV_Channels::channel_function(i);
+            switch (function) {
+            case SRV_Channel::k_flap:
+            case SRV_Channel::k_flap_auto:
+            case SRV_Channel::k_airbrake:
+                SRV_Channels::set_range(function, 100);
+                break;
+            default:
+                if (SRV_Channel::is_control_surface(function)) {
+                    SRV_Channels::set_angle(function, SERVO_MAX);
+                }
+                break;
+            }
+        }
+    }
+}
+
+/*
+  The servo setup changes in one step. The step this gives on an
+  output is measured on the first output with the new setup, and is
+  then taken out over the blend time. The control loops work through
+  the new setup from the first moment, so they keep the aircraft on
+  its line while the surfaces move to their new positions.
+ */
+void PlaneProfiles::blend_outputs()
+{
+    if (!initialised) {
+        return;
+    }
+    if (blend_progress >= 1) {
+        blend_mask = 0;
+    }
+    for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
+        SRV_Channel *c = SRV_Channels::srv_channel(i);
+        if (c == nullptr) {
+            continue;
+        }
+        if (blend_mask & (1U << i)) {
+            if (!SRV_Channel::is_control_surface(c->get_function())) {
+                // nothing calculates this output any more
+                blend_mask &= ~(1U << i);
+            } else {
+                if (blend_capture) {
+                    blend_offset[i] = int16_t(last_pwm[i]) - int16_t(c->get_output_pwm());
+                }
+                c->offset_output_pwm(blend_offset[i] * (1 - blend_progress));
+            }
+        }
+        last_pwm[i] = c->get_output_pwm();
+    }
+    if (blend_capture) {
+        blend_capture = false;
+        transfer_integrators();
+    }
+}
+
+// blend the outputs which the mixer parameters act on
+void PlaneProfiles::blend_mixed_outputs()
+{
+    for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
+        switch (SRV_Channels::channel_function(i)) {
+        case SRV_Channel::k_elevon_left:
+        case SRV_Channel::k_elevon_right:
+        case SRV_Channel::k_vtail_left:
+        case SRV_Channel::k_vtail_right:
+        case SRV_Channel::k_dspoilerLeft1:
+        case SRV_Channel::k_dspoilerLeft2:
+        case SRV_Channel::k_dspoilerRight1:
+        case SRV_Channel::k_dspoilerRight2:
+            blend_mask |= 1U << i;
+            blend_capture = true;
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/*
+  Give the rate controller integrators the part of the output steps
+  which a roll, pitch or yaw demand can produce in the new servo
+  setup. A servo centre or a surface power which differs between the
+  two setups then goes to the integrators in one step, where the
+  aircraft would otherwise be disturbed until they had found it. What
+  the three demands can not produce, a flap which becomes a flaperon
+  for example, stays in the offsets and is blended out.
+ */
+void PlaneProfiles::transfer_integrators()
+{
+    const float mix = plane.g.mixing_gain.get();
+    Vector3f sensitivity[NUM_SERVO_CHANNELS];
+    float pwm_scale[NUM_SERVO_CHANNELS];
+    Matrix3f A;
+    Vector3f b;
+    A.zero();
+    for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
+        if ((blend_mask & (1U << i)) == 0) {
+            continue;
+        }
+        const SRV_Channel *c = SRV_Channels::srv_channel(i);
+        // the share of the roll, pitch and yaw demands in this output
+        Vector3f s;
+        switch (c->get_function()) {
+        case SRV_Channel::k_aileron:
+        case SRV_Channel::k_flaperon_left:
+        case SRV_Channel::k_flaperon_right:
+            s.x = 1;
+            break;
+        case SRV_Channel::k_elevator:
+            s.y = 1;
+            break;
+        case SRV_Channel::k_rudder:
+            s.z = 1;
+            break;
+        case SRV_Channel::k_elevon_left:
+            s.x = -mix;
+            s.y = mix;
+            break;
+        case SRV_Channel::k_elevon_right:
+            s.x = mix;
+            s.y = mix;
+            break;
+        case SRV_Channel::k_vtail_left:
+            s.y = mix;
+            s.z = mix;
+            break;
+        case SRV_Channel::k_vtail_right:
+            s.y = mix;
+            s.z = -mix;
+            break;
+        default:
+            break;
+        }
+        // PWM for each unit of demand
+        pwm_scale[i] = (c->get_output_max() - c->get_output_min()) * 0.5 / SERVO_MAX;
+        if (c->get_reversed()) {
+            pwm_scale[i] = -pwm_scale[i];
+        }
+        sensitivity[i] = s;
+        if (is_zero(pwm_scale[i])) {
+            continue;
+        }
+        for (uint8_t row=0; row<3; row++) {
+            for (uint8_t col=0; col<3; col++) {
+                A[row][col] += s[row] * s[col];
+            }
+        }
+        b += s * (blend_offset[i] / pwm_scale[i]);
+    }
+    // an axis without an output in the change gets no correction
+    const float small = 1.0e-3;
+    A.a.x += small;
+    A.b.y += small;
+    A.c.z += small;
+    Matrix3f inverse;
+    if (!A.inverse(inverse)) {
+        return;
+    }
+    Vector3f change = inverse * b;
+    change.x = constrain_float(change.x, -SERVO_MAX, SERVO_MAX);
+    change.y = constrain_float(change.y, -SERVO_MAX, SERVO_MAX);
+    change.z = constrain_float(change.z, -SERVO_MAX, SERVO_MAX);
+    plane.rollController.adjust_integrator(change.x);
+    plane.pitchController.adjust_integrator(change.y);
+    plane.yawController.adjust_integrator(change.z);
+    for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
+        if (blend_mask & (1U << i)) {
+            blend_offset[i] -= pwm_scale[i] * (sensitivity[i] * change);
+        }
     }
 }
 
@@ -552,13 +731,14 @@ void PlaneProfiles::switch_changed(RC_Channel::AuxSwitchPos pos)
 {
     switch (pos) {
     case RC_Channel::AuxSwitchPos::LOW:
-        switch_selection = 1;
+        // the base parameter set
+        switch_selection = 0;
         break;
     case RC_Channel::AuxSwitchPos::MIDDLE:
-        switch_selection = 2;
+        switch_selection = 1;
         break;
     case RC_Channel::AuxSwitchPos::HIGH:
-        switch_selection = 3;
+        switch_selection = 2;
         break;
     }
 }
@@ -641,7 +821,14 @@ void PlaneProfiles::update()
             continue;
         }
         float value;
-        if (targets[i].item == PlaneProfile::Item::OPTIONS) {
+        if (targets[i].group == PlaneProfile::Use::MIXER) {
+            // the mixer is part of the servo setup and changes with
+            // it in one step, which blend_outputs() takes out
+            value = goal(i);
+            if (blend_progress < 1 && !is_equal(value, s.applied)) {
+                blend_mixed_outputs();
+            }
+        } else if (targets[i].item == PlaneProfile::Item::OPTIONS) {
             // a bitmask can not be blended, it changes half way
             value = blend_progress < 0.5 ? s.from : goal(i);
         } else {

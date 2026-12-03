@@ -1054,6 +1054,10 @@ void Plane::servos_output(void)
 
     SRV_Channels::calc_pwm();
 
+#if AP_PLANE_PROFILES_ENABLED
+    profiles.blend_outputs();
+#endif
+
     SRV_Channels::output_ch_all();
 
     srv.push();
