@@ -287,7 +287,17 @@ public:
         HOLD_PITCH       = (1U << 1),   // Pitch attitude held, no pitch stick input
         HOLD_YAW         = (1U << 2),   // Yaw attitude held, no rudder stick input
         YAW_RATE_CONTROL = (1U << 3),   // Rudder is under closed loop yaw rate control
+        G_COMMAND        = (1U << 4),   // Pitch stick is demanding load factor
+        G_LIMIT          = (1U << 5),   // Load factor demand is at FBWX_G_MAX or FBWX_G_MIN
+        AOA_SENSOR       = (1U << 6),   // Angle of attack is from the sensor
+        SSA_SENSOR       = (1U << 7),   // Sideslip is from the sensor
+        AIR_DATA_FAULT   = (1U << 8),   // An air data sensor disagrees with the AHRS estimate
     };
+
+    // angle of attack and sideslip in degrees, from the sensors if
+    // fitted and healthy, otherwise the AHRS estimate
+    float get_aoa_deg() const { return air_data.aoa.angle_deg; }
+    float get_ssa_deg() const { return air_data.ssa.angle_deg; }
 
 protected:
 
@@ -302,7 +312,16 @@ private:
     bool yaw_rate_control() const;
 
     // maintain the attitude target and return the body rates to track it
-    Vector3f attitude_hold_rates(const Vector3f &pilot_rate_dps, const Vector3f &rate_max_dps);
+    Vector3f attitude_hold_rates(const Vector3f &rate_dem_dps, const Vector3f &rate_max_dps, const bool hold[3]);
+
+    // update angle of attack and sideslip
+    void update_air_data();
+
+    // pitch rate demand for the pitch stick position
+    float pitch_law(float stick, bool &hold_attitude);
+
+    // load factor that holds the flight path with a neutral pitch stick
+    float neutral_load_factor() const;
 
 #if HAL_LOGGING_ENABLED
     void write_log(const Vector3f &rate_dem_dps);
@@ -313,6 +332,42 @@ private:
     AP_Float pitch_rate_max;
     AP_Float yaw_rate_max;
     AP_Float hold_time_const;
+    AP_Float g_max;
+    AP_Float g_min;
+    AP_Float crossover_speed;
+    AP_Float nz_p;
+    AP_Float nz_i;
+    AP_Float turn_comp_angle;
+
+    // an analog vane measuring an airflow angle
+    struct Vane {
+        AP_Int8 pin;
+        AP_Float volts_zero;
+        AP_Float scale;
+        AP_HAL::AnalogSource *source;
+        float angle_deg;
+        uint32_t last_agree_ms;
+        bool from_sensor;
+
+        // update angle_deg from the vane, or from the estimate if
+        // there is no vane. Returns false if the vane disagrees with
+        // the estimate
+        bool update(float estimate_deg, bool estimate_valid, float dt);
+    };
+
+    struct {
+        Vane aoa;
+        Vane ssa;
+    } air_data;
+
+    // load factor control state
+    struct {
+        float measured;     // low pass filtered measured load factor
+        Vector2f accel_xy;  // low pass filtered body X and Y acceleration, m/s/s
+        float demand;       // demanded load factor
+        float integrator;   // deg/s
+        float blend;        // 0 for pitch rate demand, 1 for load factor demand
+    } nz;
 
     // control axes which have a surface assigned
     struct {

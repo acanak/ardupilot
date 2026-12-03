@@ -43,6 +43,108 @@ const AP_Param::GroupInfo ModeFBWX::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("HOLD_TC", 4, ModeFBWX, hold_time_const, 0.2),
 
+    // @Param: G_MAX
+    // @DisplayName: FBWX maximum load factor
+    // @Description: Load factor demanded at full aft pitch stick when the pitch stick is demanding load factor
+    // @Range: 1.5 12
+    // @Increment: 0.1
+    // @User: Standard
+    AP_GROUPINFO("G_MAX", 5, ModeFBWX, g_max, 4),
+
+    // @Param: G_MIN
+    // @DisplayName: FBWX minimum load factor
+    // @Description: Load factor demanded at full forward pitch stick when the pitch stick is demanding load factor
+    // @Range: -8 0.5
+    // @Increment: 0.1
+    // @User: Standard
+    AP_GROUPINFO("G_MIN", 6, ModeFBWX, g_min, -2),
+
+    // @Param: XOVER_SPD
+    // @DisplayName: FBWX crossover airspeed
+    // @Description: Equivalent airspeed about which the pitch stick changes from demanding pitch rate to demanding load factor. The pitch stick demands pitch rate below 80% of this speed, load factor above 120% of it and a blend of the two in between. A value of zero uses 1.5 times AIRSPEED_MIN. A negative value disables load factor demand.
+    // @Units: m/s
+    // @Range: -1 100
+    // @Increment: 1
+    // @User: Standard
+    AP_GROUPINFO("XOVER_SPD", 7, ModeFBWX, crossover_speed, 0),
+
+    // @Param: NZ_P
+    // @DisplayName: FBWX load factor proportional gain
+    // @Description: Pitch rate demanded per g of load factor error. This is added to the pitch rate calculated from airspeed for the demanded load factor.
+    // @Range: 0 60
+    // @Increment: 1
+    // @User: Advanced
+    AP_GROUPINFO("NZ_P", 8, ModeFBWX, nz_p, 10),
+
+    // @Param: NZ_I
+    // @DisplayName: FBWX load factor integral gain
+    // @Description: Rate of change of pitch rate demand per g of load factor error
+    // @Range: 0 120
+    // @Increment: 1
+    // @User: Advanced
+    AP_GROUPINFO("NZ_I", 9, ModeFBWX, nz_i, 20),
+
+    // @Param: TCOMP_ANG
+    // @DisplayName: FBWX turn compensation bank angle
+    // @Description: With the pitch stick neutral the load factor is increased with bank angle to hold altitude in a turn, up to this bank angle. Beyond it the compensation reduces, reaching zero at 90 degrees of bank. A value of zero disables turn compensation.
+    // @Units: deg
+    // @Range: 0 75
+    // @Increment: 1
+    // @User: Standard
+    AP_GROUPINFO("TCOMP_ANG", 10, ModeFBWX, turn_comp_angle, 60),
+
+    // @Param: AOA_PIN
+    // @DisplayName: FBWX angle of attack sensor pin
+    // @Description: Analog input pin for an angle of attack vane. The AHRS estimate of angle of attack is used if this is -1.
+    // @Values: -1:Disabled
+    // @Range: -1 127
+    // @User: Standard
+    AP_GROUPINFO("AOA_PIN", 11, ModeFBWX, air_data.aoa.pin, -1),
+
+    // @Param: AOA_VZERO
+    // @DisplayName: FBWX angle of attack sensor zero voltage
+    // @Description: Voltage from the angle of attack vane at zero angle of attack
+    // @Units: V
+    // @Range: 0 6.6
+    // @Increment: 0.01
+    // @User: Standard
+    AP_GROUPINFO("AOA_VZERO", 12, ModeFBWX, air_data.aoa.volts_zero, 2.5),
+
+    // @Param: AOA_SCALE
+    // @DisplayName: FBWX angle of attack sensor scale
+    // @Description: Change in angle of attack per volt from the angle of attack vane. Negative if the voltage falls as the nose rises relative to the airflow.
+    // @Units: deg/V
+    // @Range: -200 200
+    // @Increment: 0.1
+    // @User: Standard
+    AP_GROUPINFO("AOA_SCALE", 13, ModeFBWX, air_data.aoa.scale, 20),
+
+    // @Param: SSA_PIN
+    // @DisplayName: FBWX sideslip sensor pin
+    // @Description: Analog input pin for a sideslip vane. The AHRS estimate of sideslip is used if this is -1.
+    // @Values: -1:Disabled
+    // @Range: -1 127
+    // @User: Standard
+    AP_GROUPINFO("SSA_PIN", 14, ModeFBWX, air_data.ssa.pin, -1),
+
+    // @Param: SSA_VZERO
+    // @DisplayName: FBWX sideslip sensor zero voltage
+    // @Description: Voltage from the sideslip vane at zero sideslip
+    // @Units: V
+    // @Range: 0 6.6
+    // @Increment: 0.01
+    // @User: Standard
+    AP_GROUPINFO("SSA_VZERO", 15, ModeFBWX, air_data.ssa.volts_zero, 2.5),
+
+    // @Param: SSA_SCALE
+    // @DisplayName: FBWX sideslip sensor scale
+    // @Description: Change in sideslip per volt from the sideslip vane. Sideslip is positive with the airflow coming from the right. Negative if the voltage falls as sideslip increases.
+    // @Units: deg/V
+    // @Range: -200 200
+    // @Increment: 0.1
+    // @User: Standard
+    AP_GROUPINFO("SSA_SCALE", 16, ModeFBWX, air_data.ssa.scale, 20),
+
     AP_GROUPEND
 };
 
@@ -86,6 +188,14 @@ void ModeFBWX::update_surfaces()
                    dspoilers;
 }
 
+/*
+  normal load factor at the IMU, positive up
+ */
+static float measured_load_factor()
+{
+    return -(AP::ins().get_accel().z - AP::ahrs().get_accel_bias().z) / GRAVITY_MSS;
+}
+
 bool ModeFBWX::_enter()
 {
     update_surfaces();
@@ -102,7 +212,190 @@ bool ModeFBWX::_enter()
     memset(stick_active_last, 0, sizeof(stick_active_last));
     flags = 0;
 
+    nz.measured = measured_load_factor();
+    nz.demand = nz.measured;
+    nz.integrator = 0;
+    nz.blend = 0;
+    nz.accel_xy.zero();
+
     return true;
+}
+
+/*
+  update the angle from the vane if there is one, otherwise from the
+  estimate. Returns false if the vane has disagreed with a valid
+  estimate for more than a second
+ */
+bool ModeFBWX::Vane::update(float estimate_deg, bool estimate_valid, float dt)
+{
+    const uint32_t now_ms = AP_HAL::millis();
+
+    from_sensor = false;
+    if (pin.get() >= 0 && !is_zero(scale.get())) {
+        if (source == nullptr) {
+            source = hal.analogin->channel(pin.get());
+        }
+        from_sensor = source != nullptr && source->set_pin(pin.get());
+    }
+    if (!from_sensor) {
+        angle_deg = estimate_deg;
+        last_agree_ms = now_ms;
+        return true;
+    }
+
+    const float raw_deg = (source->voltage_average() - volts_zero.get()) * scale.get();
+
+    // vanes are noisy, filter at 10Hz
+    angle_deg += (raw_deg - angle_deg) * calc_lowpass_alpha_dt(dt, 10);
+
+    if (!estimate_valid || fabsf(angle_deg - estimate_deg) < 15) {
+        last_agree_ms = now_ms;
+    }
+    return now_ms - last_agree_ms < 1000;
+}
+
+/*
+  update angle of attack and sideslip
+ */
+void ModeFBWX::update_air_data()
+{
+    // the AHRS estimate is derived from the velocity and wind
+    // estimates, it is only good enough to cross check a sensor with
+    // when there is reasonable airspeed
+    float eas;
+    const bool estimate_valid = ahrs.airspeed_EAS(eas) && eas > plane.aparm.airspeed_min;
+
+    const bool aoa_ok = air_data.aoa.update(ahrs.getAOA(), estimate_valid, plane.G_Dt);
+    const bool ssa_ok = air_data.ssa.update(ahrs.getSSA(), estimate_valid, plane.G_Dt);
+
+    if (air_data.aoa.from_sensor) {
+        flags |= uint16_t(Flag::AOA_SENSOR);
+    }
+    if (air_data.ssa.from_sensor) {
+        flags |= uint16_t(Flag::SSA_SENSOR);
+    }
+    if (!aoa_ok || !ssa_ok) {
+        flags |= uint16_t(Flag::AIR_DATA_FAULT);
+    }
+}
+
+/*
+  The load factor demanded with a neutral pitch stick. This holds the
+  flight path by keeping the vertical acceleration at zero.
+
+  In a banked turn that needs more load factor. The full amount is
+  demanded up to FBWX_TCOMP_ANG of bank, either side of upright or
+  inverted. Closer to knife edge the wing cannot hold the flight path
+  without excessive load factor, so the demand reduces to reach zero
+  at 90 degrees of bank.
+ */
+float ModeFBWX::neutral_load_factor() const
+{
+    const float cos_pitch = ahrs.cos_pitch();
+    const float cos_roll = ahrs.cos_roll();
+
+    // load factor which gives no pitch rate
+    const float gravity_load = cos_pitch * cos_roll;
+
+    // the vertical force the wing has to provide, allowing for the
+    // part of the weight carried by the forces along the body X and
+    // Y axes
+    const float wing_load = 1 - (ahrs.sin_pitch() * nz.accel_xy.x - ahrs.sin_roll() * cos_pitch * nz.accel_xy.y) / GRAVITY_MSS;
+
+    const float cos_comp = cosf(radians(constrain_float(turn_comp_angle.get(), 0, 75)));
+    float compensated;
+    if (fabsf(cos_roll) >= cos_comp) {
+        compensated = wing_load / (cos_roll * MAX(cos_pitch, 0.5f));
+    } else {
+        compensated = (wing_load / (cos_comp * MAX(cos_pitch, 0.5f))) * (cos_roll / cos_comp);
+    }
+
+    // the vertical force cannot be held with the wing at steep pitch
+    // angles, fade to demanding no pitch rate
+    const float steep = constrain_float((0.7f - cos_pitch) / 0.2f, 0, 1);
+
+    return steep * gravity_load + (1 - steep) * compensated;
+}
+
+/*
+  Return the pitch rate demand in deg/s for the pitch stick position,
+  which is -1 to 1 with aft stick positive.
+
+  At low airspeed the stick demands pitch rate. At high airspeed it
+  demands load factor. Between the two the demands are blended, in
+  the manner of a C* control law. hold_attitude is set if pitch
+  attitude should be held when the returned demand is zero.
+ */
+float ModeFBWX::pitch_law(float stick, bool &hold_attitude)
+{
+    const float rate_dem_dps = stick * pitch_rate_max.get();
+    const float dt = plane.G_Dt;
+
+    nz.measured += (measured_load_factor() - nz.measured) * calc_lowpass_alpha_dt(dt, 10);
+
+    // slowly varying forces along the body X and Y axes
+    const Vector3f accel = AP::ins().get_accel() - ahrs.get_accel_bias();
+    nz.accel_xy += (accel.xy() - nz.accel_xy) * calc_lowpass_alpha_dt(dt, 2);
+
+    // work out how much of the demand is load factor
+    float crossover = crossover_speed.get();
+    if (is_zero(crossover)) {
+        crossover = 1.5 * plane.aparm.airspeed_min;
+    }
+    float eas;
+    nz.blend = 0;
+    if (is_positive(crossover) && ahrs.airspeed_EAS(eas)) {
+        nz.blend = constrain_float((eas - 0.8 * crossover) / (0.4 * crossover), 0, 1);
+    }
+
+    if (!is_positive(nz.blend)) {
+        nz.demand = nz.measured;
+        nz.integrator = 0;
+        hold_attitude = true;
+        return rate_dem_dps;
+    }
+    hold_attitude = false;
+    flags |= uint16_t(Flag::G_COMMAND);
+
+    const float n_max = MAX(g_max.get(), 1.5f);
+    const float n_min = MIN(g_min.get(), 0.5f);
+
+    // full stick always reaches the limit from level flight
+    float n_dem = neutral_load_factor();
+    if (is_positive(stick)) {
+        n_dem += stick * (n_max - 1);
+    } else {
+        n_dem += stick * (1 - n_min);
+    }
+    if (n_dem >= n_max || n_dem <= n_min) {
+        flags |= uint16_t(Flag::G_LIMIT);
+    }
+    n_dem = constrain_float(n_dem, n_min, n_max);
+    nz.demand = n_dem;
+
+    // pitch rate which gives the demanded load factor at this
+    // airspeed. The part of the load factor which opposes gravity
+    // does not turn the flight path
+    const float tas = MAX(eas * ahrs.get_EAS2TAS(), MAX(plane.aparm.airspeed_min, 1));
+    const float gravity_load = ahrs.cos_pitch() * ahrs.cos_roll();
+    const float ff_dps = degrees(GRAVITY_MSS / tas) * (n_dem - gravity_load);
+
+    const float error = n_dem - nz.measured;
+
+    // don't let the integrator wind up when the elevator is saturated
+    const float elevator = SRV_Channels::get_output_scaled(SRV_Channel::k_elevator);
+    const bool saturated_pos = elevator >= SERVO_MAX;
+    const bool saturated_neg = elevator <= -SERVO_MAX;
+    if (!(saturated_pos && is_positive(error)) && !(saturated_neg && is_negative(error))) {
+        nz.integrator += error * nz_i.get() * dt;
+    }
+    const float imax_dps = 0.5 * pitch_rate_max.get();
+    nz.integrator = constrain_float(nz.integrator, -imax_dps, imax_dps);
+
+    float nz_rate_dps = ff_dps + error * nz_p.get() + nz.integrator;
+    nz_rate_dps = constrain_float(nz_rate_dps, -pitch_rate_max.get(), pitch_rate_max.get());
+
+    return nz.blend * nz_rate_dps + (1 - nz.blend) * rate_dem_dps;
 }
 
 void ModeFBWX::update()
@@ -134,14 +427,26 @@ void ModeFBWX::run()
         use_yaw_rate ? yaw_rate_max.get() : 0.0f
     };
 
-    // pilot demanded body rates, deg/s
-    const Vector3f pilot_rate_dps {
+    flags = 0;
+    update_air_data();
+
+    // demanded body rates, deg/s
+    bool hold_pitch;
+    const Vector3f law_rate_dps {
         float(plane.roll_in_expo(true) / SERVO_MAX) * rate_max_dps.x,
-        float(plane.pitch_in_expo(true) / SERVO_MAX) * rate_max_dps.y,
+        pitch_law(plane.pitch_in_expo(true) / SERVO_MAX, hold_pitch),
         float(plane.rudder_in_expo(true) / SERVO_MAX) * rate_max_dps.z
     };
 
-    const Vector3f rate_dem_dps = attitude_hold_rates(pilot_rate_dps, rate_max_dps);
+    // attitude is held on an axis when its control law allows it and
+    // there is no demand
+    const bool hold[3] {
+        is_zero(law_rate_dps.x),
+        hold_pitch && is_zero(law_rate_dps.y),
+        is_zero(law_rate_dps.z)
+    };
+
+    const Vector3f rate_dem_dps = attitude_hold_rates(law_rate_dps, rate_max_dps, hold);
 
     const float speed_scaler = plane.get_speed_scaler();
 
@@ -162,12 +467,11 @@ void ModeFBWX::run()
     }
     output_rudder_and_steering(rudder);
 
-    flags = 0;
     if (use_yaw_rate) {
         flags |= uint16_t(Flag::YAW_RATE_CONTROL);
     }
     for (uint8_t i=0; i<3; i++) {
-        if (!stick_active_last[i]) {
+        if (hold[i]) {
             flags |= uint16_t(Flag::HOLD_ROLL) << i;
         }
     }
@@ -179,24 +483,20 @@ void ModeFBWX::run()
 
 /*
   Maintain the attitude target and return the body rates needed to
-  track it. An axis with stick input is given the pilot's rate
-  directly and its attitude target follows the vehicle, an axis with
-  no stick input holds the attitude it had when the stick was
-  released. This is the same scheme as ACRO_LOCKING=2
+  track it. An axis which is not held is given its demanded rate
+  directly and its attitude target follows the vehicle, an axis which
+  is held keeps the attitude it had when the hold started. This is
+  the same scheme as ACRO_LOCKING=2
 
-  pilot_rate_dps is the pilot demanded body rate, rate_max_dps is the
-  rate at full stick. An axis with a rate_max_dps of zero is not held.
+  rate_dem_dps is the demanded body rate, rate_max_dps is the rate at
+  full stick. An axis with a rate_max_dps of zero is never held.
  */
-Vector3f ModeFBWX::attitude_hold_rates(const Vector3f &pilot_rate_dps, const Vector3f &rate_max_dps)
+Vector3f ModeFBWX::attitude_hold_rates(const Vector3f &rate_dem_dps, const Vector3f &rate_max_dps, const bool hold[3])
 {
-    const bool stick_active[3] {
-        !is_zero(pilot_rate_dps.x),
-        !is_zero(pilot_rate_dps.y),
-        !is_zero(pilot_rate_dps.z)
-    };
+    const bool stick_active[3] { !hold[0], !hold[1], !hold[2] };
 
-    // integrate the pilot's demand into the attitude target
-    target_q.rotate_fast(pilot_rate_dps * (radians(1.0f) * plane.G_Dt));
+    // integrate the demand into the attitude target
+    target_q.rotate_fast(rate_dem_dps * (radians(1.0f) * plane.G_Dt));
     target_q.normalize();
 
     Quaternion ahrs_q;
@@ -214,9 +514,9 @@ Vector3f ModeFBWX::attitude_hold_rates(const Vector3f &pilot_rate_dps, const Vec
     Vector3f error_rad;
     (ahrs_q.inverse() * target_q).to_axis_angle(error_rad);
 
-    // limit the error on each axis. On the loop where a stick is
-    // released the error is removed completely, so that the attitude
-    // held is the one at the moment of release
+    // limit the error on each axis. On the loop where a hold starts
+    // the error is removed completely, so that the attitude held is
+    // the one at that moment
     const float limit_s = constrain_float(hold_time_const.get(), 0.05f, 1.0f);
     Vector3f limited_rad;
     for (uint8_t i=0; i<3; i++) {
@@ -241,7 +541,7 @@ Vector3f ModeFBWX::attitude_hold_rates(const Vector3f &pilot_rate_dps, const Vec
 
     for (uint8_t i=0; i<3; i++) {
         if (stick_active[i]) {
-            rate_dps[i] = pilot_rate_dps[i];
+            rate_dps[i] = rate_dem_dps[i];
         }
     }
 
@@ -273,16 +573,18 @@ void ModeFBWX::write_log(const Vector3f &rate_dem_dps)
 // @Field: P: achieved body pitch rate
 // @Field: YDes: demanded body yaw rate
 // @Field: Y: achieved body yaw rate
+// @Field: NzD: demanded normal load factor
 // @Field: Nz: measured normal load factor, positive up
 // @Field: AoA: angle of attack
 // @Field: SSA: sideslip angle
+// @Field: W: pitch stick blend, 0 for pitch rate demand and 1 for load factor demand
 // @Field: Flg: control law state
 // @FieldBitmaskEnum: Flg: ModeFBWX::Flag
     AP::logger().WriteStreaming("FBWX",
-                                "TimeUS,RDes,R,PDes,P,YDes,Y,Nz,AoA,SSA,Flg",
-                                "skkkkkk-dd-",
-                                "F----------",
-                                "QfffffffffH",
+                                "TimeUS,RDes,R,PDes,P,YDes,Y,NzD,Nz,AoA,SSA,W,Flg",
+                                "skkkkkk--dd--",
+                                "F------------",
+                                "QfffffffffffH",
                                 AP_HAL::micros64(),
                                 rate_dem_dps.x,
                                 degrees(gyro.x),
@@ -290,9 +592,11 @@ void ModeFBWX::write_log(const Vector3f &rate_dem_dps)
                                 degrees(gyro.y),
                                 rate_dem_dps.z,
                                 degrees(gyro.z),
-                                -AP::ins().get_accel().z / GRAVITY_MSS,
-                                ahrs.getAOA(),
-                                ahrs.getSSA(),
+                                nz.demand,
+                                nz.measured,
+                                air_data.aoa.angle_deg,
+                                air_data.ssa.angle_deg,
+                                nz.blend,
                                 flags);
 }
 #endif  // HAL_LOGGING_ENABLED
