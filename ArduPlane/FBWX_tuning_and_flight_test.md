@@ -531,6 +531,49 @@ uçakta ilk kez denenecektir.
 salınım başlarsa profil anahtarını alçak konuma (profil 0) alın; düzelmezse
 MANUAL. O profil yerde yeniden kontrol edilmeden uçulmaz.
 
+### Ek — JSBSim F-22 ile simülasyon
+
+SITL'in kendi uçak modeli basit katsayılarla çalışır. Kontrol yasasını
+tablo tabanlı aerodinamiği, devir alma süresi olan motoru, hız sınırlı
+aktüatörü ve iniş takımı olan bir modelde de denemek için JSBSim'in F-22
+modeli JSON arayüzüyle bağlanmıştır
+(`libraries/SITL/examples/JSON/jsbsim_f22`, kurulum: `pip install jsbsim`).
+Modelde yapılan değişiklikler ve sınırları oradaki README'de yazılıdır;
+en önemlileri: modelin kendi fly-by-wire sistemi çıkarılmıştır ve pitch'te
+kararsız olan uçağa pozitif statik marj verilmiştir. Yani bu, gerçek
+F-22 değil, F-22 kütlesinde ve aerodinamiğinde kararlı bir uçaktır.
+
+Testler: `JSBSimF22FBWX` ve `JSBSimF22Profiles`
+(`Tools/autotest/autotest.py test.Plane.JSBSimF22FBWX`). `jsbsim` kurulu
+değilse atlanırlar. Parametreler: `Tools/autotest/models/plane-jsbsim-f22.parm`.
+
+| Ölçüm (28 t, 175–195 m/s) | Sonuç |
+|---|---|
+| Çubuklar ortada tırmanma hızı sapması, 10 s | 0,2 m/s |
+| 50° yatışta, çubuklar ortada, 10 s | 0,4 m/s |
+| Tam roll çubuğu, `FBWX_RLL_RATE = 150` | 150 °/s |
+| Tam çekiş, `FBWX_G_MAX = 3,5` | tepe 3,91 g, tutulan 3,70 g |
+| Tam çekişle loop, `FBWX_AOA_MAX = 15` | en çok 14,5° (hız 0,6 × `AIRSPEED_MIN` üstündeyken) |
+| Profil geçişi, düz uçuş, `PRF_BLEND_T = 0,5` | 0,01–0,02 g |
+| Aynı geçiş, `PRF_BLEND_T = 0` | 1,05–1,25 g |
+| Roll hızı: temel 90 °/s, profil 180 °/s | 86 ve 173 °/s |
+
+Bu modelden çıkan ayar dersleri:
+
+* **`FBWX_NZ_P` ve `FBWX_NZ_I` hızla ters orantılı seçilmelidir.** 1 g'lik
+  hata için gereken pitch hızı g/V'dir: 20 m/s'de 28 °/s, 190 m/s'de 3 °/s.
+  Varsayılan 10 ve 20 ile jet, 3,5 g sınırını 4,03 g'ye kadar aştı;
+  2,5 ve 5 ile tepe 3,91 g oldu. Başlangıç için `NZ_P ≈ 500 / V_seyir`,
+  `NZ_I ≈ 2 × NZ_P` kullanın (V m/s).
+* **Düşük hız koruması yalnızca gaz ekler.** Gaz çubuğu tam kapalıyken
+  devreye girmez (iniş için). Tam çekiş dikeye kadar tutulursa ve itki
+  ağırlıktan azsa uçak `AIRSPEED_MIN`'in yarısının altına düşer; orada
+  hücum açısı sınırı da kalkar. Jette gaz kapalı tam çekişte hız 14 m/s'ye,
+  hücum açısı 43°'ye gitti. İtkisi ağırlığından az uçakta dikey manevrada
+  bu korumaya güvenmeyin.
+* Analog hava hızı sensörü simülasyonu yaklaşık 80 m/s'de doyar; hızlı
+  uçak için `ARSPD_TYPE = 100` kullanılır.
+
 ### Sorti kayıt formu
 
 | Alan | Değer |
