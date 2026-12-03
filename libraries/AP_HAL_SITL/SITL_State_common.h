@@ -93,6 +93,8 @@ public:
     // simulated airspeed, sonar and battery monitor
     float sonar_pin_voltage;    // pin 0
     float airspeed_pin_voltage[AIRSPEED_MAX_SENSORS]; // pin 1
+    float aoa_pin_voltage;      // pin 3, angle of attack vane
+    float ssa_pin_voltage;      // pin 4, sideslip vane
     float voltage_pin_voltage;  // pin 13
     float current_pin_voltage;  // pin 12
     float voltage2_pin_voltage;  // pin 15

@@ -38,6 +38,12 @@ float ADCSource::voltage_latest() {
     case 2:
         return _sitlState->airspeed_pin_voltage[1];
 
+    case 3:
+        return _sitlState->aoa_pin_voltage;
+
+    case 4:
+        return _sitlState->ssa_pin_voltage;
+
     case 12:
         return _sitlState->current_pin_voltage;
 

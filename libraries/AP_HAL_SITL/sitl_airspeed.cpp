@@ -64,6 +64,21 @@ void SITL_State::_update_airspeed(float true_airspeed)
         
         airspeed_pin_voltage[i] = PASCAL_TO_VOLTS(airspeed_raw);
     }
+
+    /*
+      simulated angle of attack and sideslip vanes. These read 2.5V
+      at zero angle and have a scale factor of 20 degrees per volt
+     */
+    const Vector3f &vel_air_bf = _sitl->state.velocity_air_bf;
+    const float speed = vel_air_bf.length();
+    float aoa_deg = 0;
+    float ssa_deg = 0;
+    if (speed > 1 && is_positive(vel_air_bf.x)) {
+        aoa_deg = degrees(atan2f(vel_air_bf.z, vel_air_bf.x));
+        ssa_deg = degrees(safe_asin(vel_air_bf.y / speed));
+    }
+    aoa_pin_voltage = constrain_float(2.5 + aoa_deg * 0.05, 0, 5);
+    ssa_pin_voltage = constrain_float(2.5 + ssa_deg * 0.05, 0, 5);
 }
 
 #endif
