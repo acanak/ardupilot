@@ -215,8 +215,8 @@ const AP_Param::GroupInfo ModeFBWX::var_info[] = {
 
     // @Param: OPTIONS
     // @DisplayName: FBWX options
-    // @Description: Protections which act outside the pitch, roll and yaw control laws. LowSpeedThrottle raises the throttle towards full as airspeed falls from 115% of AIRSPEED_MIN to AIRSPEED_MIN, unless the throttle stick is at idle. Overspeed reduces the throttle towards idle as airspeed rises from AIRSPEED_MAX to 110% of AIRSPEED_MAX and adds up to 1g of load factor towards the horizon. AHRSFailsafe changes to FBWA mode if the attitude estimate has been unhealthy for two seconds.
-    // @Bitmask: 0:LowSpeedThrottle,1:Overspeed,2:AHRSFailsafe
+    // @Description: Optional behaviour. LowSpeedThrottle raises the throttle towards full as airspeed falls from 115% of AIRSPEED_MIN to AIRSPEED_MIN, unless the throttle stick is at idle. Overspeed reduces the throttle towards idle as airspeed rises from AIRSPEED_MAX to 110% of AIRSPEED_MAX and adds up to 1g of load factor towards the horizon. AHRSFailsafe changes to FBWA mode if the attitude estimate has been unhealthy for two seconds. AxialRoll holds the pitch and yaw attitude while the roll stick demands a fast roll and the pitch and rudder sticks are neutral, so that the aircraft rolls about its own axis. That loses less height in a roll flown with the roll stick alone, but a wing set at an angle to the fuselage then pushes the aircraft off its line when inverted, so it suits aircraft with a symmetrical wing at zero incidence. Without it the neutral pitch stick holds the flight path with load factor throughout the roll.
+    // @Bitmask: 0:LowSpeedThrottle,1:Overspeed,2:AHRSFailsafe,3:AxialRoll
     // @User: Standard
     AP_GROUPINFO("OPTIONS", 25, ModeFBWX, options, 7),
 
@@ -236,6 +236,15 @@ const AP_Param::GroupInfo ModeFBWX::var_info[] = {
     // @Increment: 1
     // @User: Standard
     AP_GROUPINFO("TVC_SPD", 27, ModeFBWX, tvc_speed, 0),
+
+    // @Param: RAD_SPD
+    // @DisplayName: FBWX constant radius airspeed
+    // @Description: When this is above zero the pitch stick demands the radius of the flight path rather than load factor, so that a loop flown with a fixed stick position stays round as the airspeed changes. The load factor added by the stick is scaled with the square of airspeed, and this is the equivalent airspeed at which full stick gives FBWX_G_MAX or FBWX_G_MIN. Below this airspeed full stick gives less load factor, above it the limits are reached with less stick. A value of zero gives a load factor demand which does not depend on airspeed.
+    // @Units: m/s
+    // @Range: 0 100
+    // @Increment: 1
+    // @User: Standard
+    AP_GROUPINFO("RAD_SPD", 28, ModeFBWX, radius_speed, 0),
 
     AP_GROUPEND
 };
@@ -735,12 +744,13 @@ float ModeFBWX::pitch_law(float stick, bool &hold_attitude)
     const float n_min = MIN(g_min.get(), 0.5f);
 
     // full stick always reaches the limit from level flight
-    float n_dem = neutral_load_factor();
-    if (is_positive(stick)) {
-        n_dem += stick * (n_max - 1);
-    } else {
-        n_dem += stick * (1 - n_min);
+    float n_stick = stick * (is_positive(stick) ? (n_max - 1) : (1 - n_min));
+    if (is_positive(radius_speed.get())) {
+        // the stick demands curvature of the flight path. The load
+        // factor for a given radius goes with the square of airspeed
+        n_stick *= sq(eas / radius_speed.get());
     }
+    float n_dem = neutral_load_factor() + n_stick;
     // above the maximum airspeed add load factor towards the horizon
     // to bring the nose up, the full amount at 110% of the maximum
     const float speed_max = plane.aparm.airspeed_max;
@@ -945,7 +955,8 @@ void ModeFBWX::run()
     bool hold_yaw = true;
     Vector3f law_rate_dps;
     law_rate_dps.x = stab_roll_rate_dps * cosf(radians(get_aoa_deg()));
-    law_rate_dps.y = pitch_law(plane.pitch_in_expo(true) / SERVO_MAX, hold_pitch);
+    const float pitch_stick = plane.pitch_in_expo(true) / SERVO_MAX;
+    law_rate_dps.y = pitch_law(pitch_stick, hold_pitch);
     if (use_yaw_rate) {
         law_rate_dps.z = yaw_law(rudder_stick, stab_roll_rate_dps, hold_yaw);
     }
@@ -953,6 +964,35 @@ void ModeFBWX::run()
         // stop the rotation in roll and yaw rather than chase sideslip or an attitude
         law_rate_dps.z = 0;
         hold_yaw = false;
+    }
+
+    // In a fast roll the load factor has to follow the bank angle
+    // round to hold the flight path, and it lags. Optionally hold the
+    // nose on its line instead, the angle between the nose and the
+    // flight path then gives lift when upright or inverted and side
+    // force on the knife edges. This only works out for a wing with
+    // little incidence, which lifts the same either way up. So fade
+    // out the pitch and yaw laws
+    // as the roll rate demand goes from 15% to 30% of the maximum,
+    // and hold attitude on those axes beyond that
+    if (option_is_set(Option::AXIAL_ROLL) && is_positive(rate_max_dps.x) && !envelope.departed) {
+        const float axial = constrain_float(fabsf(stab_roll_rate_dps) / (0.15f * rate_max_dps.x) - 1, 0, 1);
+        if (is_positive(axial) && is_zero(pitch_stick)) {
+            law_rate_dps.y *= 1 - axial;
+            if (axial >= 1) {
+                hold_pitch = true;
+                nz.demand = nz.measured;
+                nz.integrator = 0;
+            }
+        }
+        if (is_positive(axial) && use_yaw_rate && is_zero(rudder_stick)) {
+            law_rate_dps.z *= 1 - axial;
+            if (axial >= 1) {
+                hold_yaw = true;
+                ssa.demand = 0;
+                ssa.knife_edge = 0;
+            }
+        }
     }
 
     // attitude is held on an axis when its control law allows it and

@@ -306,6 +306,7 @@ public:
         LOW_SPEED_THROTTLE = (1U << 0), // raise the throttle when airspeed is low
         OVERSPEED          = (1U << 1), // reduce the throttle and raise the nose when airspeed is high
         AHRS_FAILSAFE      = (1U << 2), // change to FBWA if the attitude estimate is unhealthy
+        AXIAL_ROLL         = (1U << 3), // hold the pitch and yaw attitude while rolling quickly
     };
 
     // angle of attack and sideslip in degrees, from the sensors if
@@ -396,6 +397,7 @@ private:
     AP_Int16 options;
     AP_Float tvc_gain;
     AP_Float tvc_speed;
+    AP_Float radius_speed;
 
     // an analog vane measuring an airflow angle
     struct Vane {
