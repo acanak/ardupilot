@@ -1,0 +1,60 @@
+# ArduPlane FBWX and flight profiles: a starting set for SITL
+# (plane model, used on top of Tools/autotest/models/plane.parm).
+# Firmware: acanak/ardupilot, branch fbwx-mode.
+#
+# Mode switch (RC8): 1 FBWX, 2 FBWA, 3 RTL, 4 LOITER, 5 STABILIZE, 6 MANUAL
+FLTMODE_CH,8
+FLTMODE1,27
+FLTMODE2,5
+FLTMODE3,11
+FLTMODE4,12
+FLTMODE5,2
+FLTMODE6,0
+#
+# FBWX: stick rates, load factor and angle of attack limits
+FBWX_RLL_RATE,180
+FBWX_PIT_RATE,120
+FBWX_YAW_RATE,60
+FBWX_HOLD_TC,0.2
+FBWX_G_MAX,4
+FBWX_G_MIN,-2
+FBWX_NZ_P,10
+FBWX_NZ_I,20
+FBWX_AOA_MAX,12
+FBWX_AOA_MIN,-8
+FBWX_AOA_P,4
+FBWX_TCOMP_ANG,60
+FBWX_OPTIONS,7
+#
+# Flight profiles: chosen with a three-position switch on RC7
+# low = Normal (base parameters), middle = profile 1, high = profile 2
+PRF_ENABLE,1
+PRF_DEFAULT,0
+PRF_BLEND_T,0.5
+RC7_OPTION,187
+#
+# Profile 1, lively: faster stick rates and wider limits (USE = rates + limits)
+PRF1_USE,12
+PRF1_RLL_RATE,300
+PRF1_PIT_RATE,180
+PRF1_YAW_RATE,90
+PRF1_EXPO_R,0.2
+PRF1_EXPO_P,0.2
+PRF1_EXPO_Y,0
+PRF1_G_MAX,6
+PRF1_G_MIN,-3
+PRF1_AOA_MAX,15
+PRF1_AOA_MIN,-10
+#
+# Profile 2, gentle: slower stick rates and tighter limits (USE = rates + limits)
+PRF2_USE,12
+PRF2_RLL_RATE,90
+PRF2_PIT_RATE,60
+PRF2_YAW_RATE,30
+PRF2_EXPO_R,0
+PRF2_EXPO_P,0
+PRF2_EXPO_Y,0
+PRF2_G_MAX,2.5
+PRF2_G_MIN,-1
+PRF2_AOA_MAX,10
+PRF2_AOA_MIN,-6

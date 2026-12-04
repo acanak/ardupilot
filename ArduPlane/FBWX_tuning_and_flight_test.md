@@ -589,3 +589,40 @@ Bu modelden çıkan ayar dersleri:
 | Geçen / kalan noktalar | |
 | Abort oldu mu, neden | |
 | Sonraki sorti için parametre değişikliği | |
+
+---
+
+## Ek — SITL'de çalıştırma
+
+FBWX'i ve uçuş profillerini bilgisayarda denemek için gerekenlerin hepsi bu
+depodadır: kod, bu belge ve hazır bir parametre dosyası
+(`Tools/autotest/default_params/plane-fbwx.parm`).
+
+Derleme ve çalıştırma (Linux ya da Windows'ta WSL):
+
+```
+git clone --recurse-submodules -b fbwx-mode https://github.com/acanak/ardupilot
+cd ardupilot
+Tools/environment_install/install-prereqs-ubuntu.sh -y    # yalnızca ilk kurulumda
+./waf configure --board sitl
+./waf plane
+build/sitl/bin/arduplane --model plane --speedup 1 \
+    --home -35.363261,149.165230,584,353 \
+    --defaults Tools/autotest/models/plane.parm,Tools/autotest/default_params/plane-fbwx.parm
+```
+
+Yer istasyonu TCP ile `127.0.0.1:5760` adresine bağlanır. Kayıtlı ayarları
+silip dosyadaki değerlere dönmek için komuta `-w` eklenir.
+
+`plane-fbwx.parm` şunları kurar:
+
+- Mod anahtarı (RC8): 1 FBWX, 2 FBWA, 3 RTL, 4 LOITER, 5 STABILIZE, 6 MANUAL.
+- FBWX parametreleri varsayılan başlangıç değerlerinde.
+- Uçuş profilleri açık; RC7 üç konumlu profil anahtarı (`RC7_OPTION = 187`):
+  alt konum Normal, orta konum profil 1, üst konum profil 2.
+- Profil 1 (canlı): roll 300°/s, pitch 180°/s, +6/−3 g, AoA +15°/−10°.
+- Profil 2 (sakin): roll 90°/s, pitch 60°/s, +2,5/−1 g, AoA +10°/−6°.
+
+Dosya Mission Planner'ın parametre listesinden "dosyadan yükle" ile de
+yüklenebilir. Değerler yalnızca SITL uçak modelinde denenmiştir; gerçek bir
+uçak için başlangıç noktası değildir.
