@@ -18,12 +18,12 @@ const AP_Param::GroupInfo PlaneProfileServo::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("CH", 1, PlaneProfileServo, chan, 0),
 
-    // @Param: FUNCTION
+    // @Param: FUNC
     // @DisplayName: Profile servo function
     // @Description: Replaces SERVOn_FUNCTION. Only control surface functions can be used.
     // @Values: 0:Disabled,2:Flap,3:AutoFlap,4:Aileron,16:DiffSpoilerLeft1,17:DiffSpoilerRight1,19:Elevator,21:Rudder,24:FlaperonLeft,25:FlaperonRight,77:ElevonLeft,78:ElevonRight,79:VTailLeft,80:VTailRight,86:DiffSpoilerLeft2,87:DiffSpoilerRight2,110:Airbrakes
     // @User: Standard
-    AP_GROUPINFO("FUNCTION", 2, PlaneProfileServo, function, 0),
+    AP_GROUPINFO("FUNC", 2, PlaneProfileServo, function, 0),
 
     // @Param: MIN
     // @DisplayName: Profile servo minimum
@@ -49,12 +49,12 @@ const AP_Param::GroupInfo PlaneProfileServo::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("TRIM", 5, PlaneProfileServo, servo_trim, 1500),
 
-    // @Param: REVERSED
+    // @Param: REV
     // @DisplayName: Profile servo reverse
     // @Description: Replaces SERVOn_REVERSED
     // @Values: 0:Normal,1:Reversed
     // @User: Standard
-    AP_GROUPINFO("REVERSED", 6, PlaneProfileServo, reversed, 0),
+    AP_GROUPINFO("REV", 6, PlaneProfileServo, reversed, 0),
 
     AP_GROUPEND
 };
@@ -202,6 +202,38 @@ const AP_Param::GroupInfo PlaneProfile::var_info[] = {
     // @Group: S8_
     // @Path: profiles.cpp
     AP_SUBGROUPINFO(servo[7], "S8_", 47, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S9_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[8], "S9_", 48, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S10_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[9], "S10_", 49, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S11_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[10], "S11_", 50, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S12_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[11], "S12_", 51, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S13_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[12], "S13_", 52, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S14_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[13], "S14_", 53, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S15_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[14], "S15_", 54, PlaneProfile, PlaneProfileServo),
+
+    // @Group: S16_
+    // @Path: profiles.cpp
+    AP_SUBGROUPINFO(servo[15], "S16_", 55, PlaneProfile, PlaneProfileServo),
 
     AP_GROUPEND
 };

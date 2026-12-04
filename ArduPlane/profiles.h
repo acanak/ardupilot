@@ -14,7 +14,7 @@
 #endif
 
 // servo outputs a profile can set up in its own way
-#define AP_PLANE_PROFILE_SERVOS 8
+#define AP_PLANE_PROFILE_SERVOS 16
 
 /*
   one servo output of a profile, replacing the SERVOn parameters of

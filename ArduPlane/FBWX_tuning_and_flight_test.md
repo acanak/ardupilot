@@ -262,7 +262,7 @@ doldurulmalıdır.
 
 | Bit | Grup | Profil parametreleri | Yerine geçtiği |
 |---|---|---|---|
-| 0 | Servo çıkışları | `PRFn_S1_`…`S8_` (`CH`, `FUNCTION`, `MIN`, `MAX`, `TRIM`, `REVERSED`) | `SERVOx_` |
+| 0 | Servo çıkışları | `PRFn_S1_`…`S16_` (`CH`, `FUNC`, `MIN`, `MAX`, `TRIM`, `REV`) | `SERVOx_` |
 | 1 | Rate kontrolcü ayarı | `PRFn_RLL_/PIT_/YAW_` × `P, I, D, FF, IMAX` | `RLL_RATE_`, `PTCH_RATE_`, `YAW_RATE_` |
 | 2 | Rate ve expo | `PRFn_RLL_RATE, PIT_RATE, YAW_RATE, EXPO_R/P/Y` | `ACRO_*_RATE`, `FBWX_*_RATE`, `MAN_EXPO_*` |
 | 3 | FBWX limitleri | `PRFn_G_MAX, G_MIN, AOA_MAX, AOA_MIN, OPTIONS, XOVER_SPD, RAD_SPD` | aynı adlı `FBWX_` |
